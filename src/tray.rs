@@ -1,0 +1,306 @@
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayEvent {
+    Show,
+    SyncAll,
+    Quit,
+}
+
+pub struct TrayHandle {
+    rx: Receiver<TrayEvent>,
+    #[cfg(target_os = "windows")]
+    hwnd: isize,
+}
+
+impl TrayHandle {
+    pub fn spawn(ctx: eframe::egui::Context) -> Self {
+        let (tx, rx) = mpsc::channel();
+        #[cfg(target_os = "windows")]
+        let (hwnd_tx, hwnd_rx) = mpsc::channel();
+        #[cfg(target_os = "windows")]
+        {
+            thread::Builder::new()
+                .name("ryunix-tray".into())
+                .spawn(move || run_tray_loop(tx, hwnd_tx, ctx))
+                .ok();
+            let hwnd = hwnd_rx.recv().unwrap_or(0);
+            Self { rx, hwnd }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (tx, ctx);
+            Self { rx }
+        }
+    }
+
+    pub fn try_recv(&self) -> Option<TrayEvent> {
+        self.rx.try_recv().ok()
+    }
+}
+
+impl Drop for TrayHandle {
+    fn drop(&mut self) {
+        #[cfg(target_os = "windows")]
+        if self.hwnd != 0 {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+            unsafe {
+                PostMessageW(self.hwnd as _, WM_CLOSE, 0, 0);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn to_wide_null(s: &str) -> Vec<u16> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    OsStr::new(s)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
+}
+
+#[cfg(target_os = "windows")]
+const RUN_KEY_PATH: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+#[cfg(target_os = "windows")]
+const RUN_VALUE_NAME: &str = "RyunixDeck";
+
+#[cfg(target_os = "windows")]
+pub fn set_autostart(enabled: bool, minimized: bool) -> Result<(), String> {
+    use windows_sys::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW,
+        RegOpenKeyExW, RegSetValueExW,
+    };
+
+    let subkey = to_wide_null(RUN_KEY_PATH);
+    let value_name = to_wide_null(RUN_VALUE_NAME);
+    let mut hkey: HKEY = std::ptr::null_mut();
+    let status = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_SET_VALUE, &mut hkey) };
+    if status != 0 {
+        return Err(format!("Open Run registry key failed (error {status})"));
+    }
+
+    let result = if enabled {
+        let exe = std::env::current_exe().map_err(|e| format!("current_exe failed: {e}"))?;
+        let cmd = if minimized {
+            format!("\"{}\" --minimized", exe.to_string_lossy())
+        } else {
+            format!("\"{}\"", exe.to_string_lossy())
+        };
+        let wide = to_wide_null(&cmd);
+        let bytes = (wide.len() * std::mem::size_of::<u16>()) as u32;
+        let rc = unsafe {
+            RegSetValueExW(
+                hkey,
+                value_name.as_ptr(),
+                0,
+                REG_SZ,
+                wide.as_ptr() as *const u8,
+                bytes,
+            )
+        };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(format!("Write Run registry value failed (error {rc})"))
+        }
+    } else {
+        let rc = unsafe { RegDeleteValueW(hkey, value_name.as_ptr()) };
+        // ERROR_FILE_NOT_FOUND (2) means already removed.
+        if rc == 0 || rc == 2 {
+            Ok(())
+        } else {
+            Err(format!("Delete Run registry value failed (error {rc})"))
+        }
+    };
+
+    unsafe {
+        RegCloseKey(hkey);
+    }
+    result
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn set_autostart(_enabled: bool, _minimized: bool) -> Result<(), String> {
+    Err("Autostart is only supported on Windows".into())
+}
+
+#[cfg(target_os = "windows")]
+mod win {
+    use super::*;
+    use std::cell::RefCell;
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+    use windows_sys::Win32::UI::Shell::{
+        NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
+    };
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
+        DispatchMessageW, GetCursorPos, GetMessageW, IDI_APPLICATION, IMAGE_ICON,
+        LR_DEFAULTCOLOR, LoadIconW, LoadImageW, MF_SEPARATOR, MF_STRING, MSG, PostQuitMessage,
+        RegisterClassW, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD,
+        TrackPopupMenu, TranslateMessage, WM_APP, WM_CLOSE, WM_DESTROY, WM_LBUTTONDBLCLK,
+        WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
+    };
+
+    const WM_TRAY: u32 = WM_APP + 42;
+    const CMD_SHOW: usize = 1001;
+    const CMD_SYNC: usize = 1002;
+    const CMD_QUIT: usize = 1003;
+
+    thread_local! {
+        static TRAY_STATE: RefCell<Option<(Sender<TrayEvent>, eframe::egui::Context)>> =
+            const { RefCell::new(None) };
+    }
+
+    fn emit(evt: TrayEvent) {
+        TRAY_STATE.with(|cell| {
+            if let Some((tx, ctx)) = cell.borrow().as_ref() {
+                let _ = tx.send(evt);
+                // Wake the eframe event loop even while the viewport is hidden.
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    unsafe extern "system" fn wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            WM_TRAY => {
+                let mouse_msg = lparam as u32;
+                if mouse_msg == WM_LBUTTONUP || mouse_msg == WM_LBUTTONDBLCLK {
+                    emit(TrayEvent::Show);
+                } else if mouse_msg == WM_RBUTTONUP {
+                    let hmenu = unsafe { CreatePopupMenu() };
+                    if !hmenu.is_null() {
+                        let open_lbl = to_wide_null("Open Ryunix Deck");
+                        let sync_lbl = to_wide_null("Sync Display");
+                        let quit_lbl = to_wide_null("Quit");
+                        unsafe {
+                            AppendMenuW(hmenu, MF_STRING, CMD_SHOW, open_lbl.as_ptr());
+                            AppendMenuW(hmenu, MF_STRING, CMD_SYNC, sync_lbl.as_ptr());
+                            AppendMenuW(hmenu, MF_SEPARATOR, 0, std::ptr::null());
+                            AppendMenuW(hmenu, MF_STRING, CMD_QUIT, quit_lbl.as_ptr());
+                            let mut pt = POINT { x: 0, y: 0 };
+                            GetCursorPos(&mut pt);
+                            SetForegroundWindow(hwnd);
+                            let cmd = TrackPopupMenu(
+                                hmenu,
+                                TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RETURNCMD,
+                                pt.x,
+                                pt.y,
+                                0,
+                                hwnd,
+                                std::ptr::null(),
+                            );
+                            DestroyMenu(hmenu);
+                            match cmd as usize {
+                                CMD_SHOW => emit(TrayEvent::Show),
+                                CMD_SYNC => emit(TrayEvent::SyncAll),
+                                CMD_QUIT => emit(TrayEvent::Quit),
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                0
+            }
+            WM_CLOSE => {
+                unsafe {
+                    DestroyWindow(hwnd);
+                }
+                0
+            }
+            WM_DESTROY => {
+                unsafe {
+                    PostQuitMessage(0);
+                }
+                0
+            }
+            _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+        }
+    }
+
+    pub fn run(tx: Sender<TrayEvent>, hwnd_tx: Sender<isize>, ctx: eframe::egui::Context) {
+        TRAY_STATE.with(|cell| {
+            *cell.borrow_mut() = Some((tx, ctx));
+        });
+
+        let class_name = to_wide_null("RyunixDeckTrayWnd");
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(wnd_proc),
+            lpszClassName: class_name.as_ptr(),
+            ..unsafe { std::mem::zeroed() }
+        };
+        unsafe {
+            RegisterClassW(&wc);
+        }
+
+        let hwnd = unsafe {
+            CreateWindowExW(
+                0,
+                class_name.as_ptr(),
+                class_name.as_ptr(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        let _ = hwnd_tx.send(hwnd as isize);
+        if hwnd.is_null() {
+            return;
+        }
+
+        let mut nid: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
+        nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+        nid.hWnd = hwnd;
+        nid.uID = 1;
+        nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+        nid.uCallbackMessage = WM_TRAY;
+        let app_icon = unsafe {
+            let hinst = GetModuleHandleW(std::ptr::null());
+            let loaded = LoadImageW(hinst, 1 as *const u16, IMAGE_ICON, 32, 32, LR_DEFAULTCOLOR);
+            if !loaded.is_null() {
+                loaded
+            } else {
+                LoadIconW(std::ptr::null_mut(), IDI_APPLICATION)
+            }
+        };
+        nid.hIcon = app_icon;
+        let tip = to_wide_null("Ryunix Deck — XD100 Controller");
+        let copy_len = tip.len().min(nid.szTip.len());
+        nid.szTip[..copy_len].copy_from_slice(&tip[..copy_len]);
+        unsafe {
+            Shell_NotifyIconW(NIM_ADD, &nid);
+        }
+
+        let mut msg: MSG = unsafe { std::mem::zeroed() };
+        while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
+            unsafe {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+
+        unsafe {
+            Shell_NotifyIconW(NIM_DELETE, &nid);
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn run_tray_loop(tx: Sender<TrayEvent>, hwnd_tx: Sender<isize>, ctx: eframe::egui::Context) {
+    win::run(tx, hwnd_tx, ctx);
+}
