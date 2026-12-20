@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Application screenshots in `docs/screenshots/` (`deck.png`, `icons.png`, `wallpaper.png`, `profiles.png`, `settings.png`) and screenshot gallery in `README.md`.
 - `CHANGELOG.md` tracking releases and changes.
 
+### Fixed
+- System tray double-click / single-click / **Open Ryunix Deck**, **Sync Display**, and **Quit** actions now work reliably when the window is hidden to the tray (`Visible(false)`) or started minimized.
+
 ## [0.1.0] - 2026-12-21
 
 ### Added

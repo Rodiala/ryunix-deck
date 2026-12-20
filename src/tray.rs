@@ -1,5 +1,9 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
+
+use crate::device::DeviceCommand;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayEvent {
@@ -14,8 +18,23 @@ pub struct TrayHandle {
     hwnd: isize,
 }
 
+#[cfg(target_os = "windows")]
+pub fn current_thread_main_hwnd() -> isize {
+    win::current_thread_main_hwnd()
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn current_thread_main_hwnd() -> isize {
+    0
+}
+
 impl TrayHandle {
-    pub fn spawn(ctx: eframe::egui::Context) -> Self {
+    pub fn spawn(
+        ctx: eframe::egui::Context,
+        main_hwnd: isize,
+        device_tx: Sender<DeviceCommand>,
+        window_hidden: Arc<AtomicBool>,
+    ) -> Self {
         let (tx, rx) = mpsc::channel();
         #[cfg(target_os = "windows")]
         let (hwnd_tx, hwnd_rx) = mpsc::channel();
@@ -23,14 +42,14 @@ impl TrayHandle {
         {
             thread::Builder::new()
                 .name("ryunix-tray".into())
-                .spawn(move || run_tray_loop(tx, hwnd_tx, ctx))
+                .spawn(move || run_tray_loop(tx, hwnd_tx, ctx, main_hwnd, device_tx, window_hidden))
                 .ok();
             let hwnd = hwnd_rx.recv().unwrap_or(0);
             Self { rx, hwnd }
         }
         #[cfg(not(target_os = "windows"))]
         {
-            let _ = (tx, ctx);
+            let _ = (tx, ctx, main_hwnd, device_tx, window_hidden);
             Self { rx }
         }
     }
@@ -167,17 +186,20 @@ mod win {
     use super::*;
     use std::cell::RefCell;
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     use windows_sys::Win32::UI::Shell::{
         NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
     };
-    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-        DispatchMessageW, GetCursorPos, GetMessageW, IDI_APPLICATION, IMAGE_ICON,
+        AppendMenuW, BringWindowToTop, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
+        DestroyMenu, DestroyWindow, DispatchMessageW, EnumThreadWindows, GetCursorPos,
+        GetMessageW, GetWindowTextW, IDI_APPLICATION, IMAGE_ICON, IsIconic, IsWindowVisible,
         LR_DEFAULTCOLOR, LoadIconW, LoadImageW, MF_SEPARATOR, MF_STRING, MSG, PostQuitMessage,
-        RegisterClassW, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD,
-        TrackPopupMenu, TranslateMessage, WM_APP, WM_CLOSE, WM_DESTROY, WM_LBUTTONDBLCLK,
-        WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
+        RegisterClassW, SW_RESTORE, SW_SHOW, SW_SHOWNA, SetForegroundWindow, ShowWindow,
+        SwitchToThisWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TrackPopupMenu,
+        TranslateMessage, WM_APP, WM_CLOSE, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
+        WM_RBUTTONUP, WNDCLASSW,
     };
 
     const WM_TRAY: u32 = WM_APP + 42;
@@ -185,17 +207,87 @@ mod win {
     const CMD_SYNC: usize = 1002;
     const CMD_QUIT: usize = 1003;
 
+    pub fn current_thread_main_hwnd() -> isize {
+        unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> i32 {
+            let mut buf = [0u16; 128];
+            let len = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+            if len > 0 {
+                let title = String::from_utf16_lossy(&buf[..len as usize]);
+                if title.starts_with("Ryunix Deck") {
+                    unsafe {
+                        *(lparam as *mut isize) = hwnd as isize;
+                    }
+                    return 0;
+                }
+            }
+            1
+        }
+        let mut found: isize = 0;
+        unsafe {
+            EnumThreadWindows(
+                GetCurrentThreadId(),
+                Some(enum_cb),
+                &mut found as *mut isize as LPARAM,
+            );
+        }
+        found
+    }
+
+    struct TrayState {
+        tx: Sender<TrayEvent>,
+        ctx: eframe::egui::Context,
+        main_hwnd: isize,
+        device_tx: Sender<DeviceCommand>,
+        window_hidden: Arc<AtomicBool>,
+    }
+
     thread_local! {
-        static TRAY_STATE: RefCell<Option<(Sender<TrayEvent>, eframe::egui::Context)>> =
-            const { RefCell::new(None) };
+        static TRAY_STATE: RefCell<Option<TrayState>> = const { RefCell::new(None) };
+    }
+
+    fn restore_main_window(main_hwnd: isize) {
+        if main_hwnd == 0 {
+            return;
+        }
+        let hwnd = main_hwnd as HWND;
+        unsafe {
+            if IsIconic(hwnd) != 0 {
+                ShowWindow(hwnd, SW_RESTORE);
+            } else {
+                ShowWindow(hwnd, SW_SHOW);
+            }
+            BringWindowToTop(hwnd);
+            if SetForegroundWindow(hwnd) == 0 {
+                SwitchToThisWindow(hwnd, 1);
+            }
+        }
     }
 
     fn emit(evt: TrayEvent) {
         TRAY_STATE.with(|cell| {
-            if let Some((tx, ctx)) = cell.borrow().as_ref() {
-                let _ = tx.send(evt);
-                // Wake the eframe event loop even while the viewport is hidden.
-                ctx.request_repaint();
+            if let Some(state) = cell.borrow().as_ref() {
+                match evt {
+                    TrayEvent::Show => restore_main_window(state.main_hwnd),
+                    TrayEvent::Quit => {
+                        // Windows suppresses WM_PAINT while WS_VISIBLE is cleared, so reveal
+                        // without activating if hidden so eframe's update loop exits cleanly.
+                        if state.main_hwnd != 0
+                            && unsafe { IsWindowVisible(state.main_hwnd as HWND) } == 0
+                        {
+                            unsafe {
+                                ShowWindow(state.main_hwnd as HWND, SW_SHOWNA);
+                            }
+                        }
+                    }
+                    TrayEvent::SyncAll => {
+                        if state.window_hidden.load(Ordering::Relaxed) {
+                            let _ = state.device_tx.send(DeviceCommand::SyncFromShared);
+                            return;
+                        }
+                    }
+                }
+                let _ = state.tx.send(evt);
+                state.ctx.request_repaint();
             }
         });
     }
@@ -262,9 +354,22 @@ mod win {
         }
     }
 
-    pub fn run(tx: Sender<TrayEvent>, hwnd_tx: Sender<isize>, ctx: eframe::egui::Context) {
+    pub fn run(
+        tx: Sender<TrayEvent>,
+        hwnd_tx: Sender<isize>,
+        ctx: eframe::egui::Context,
+        main_hwnd: isize,
+        device_tx: Sender<DeviceCommand>,
+        window_hidden: Arc<AtomicBool>,
+    ) {
         TRAY_STATE.with(|cell| {
-            *cell.borrow_mut() = Some((tx, ctx));
+            *cell.borrow_mut() = Some(TrayState {
+                tx,
+                ctx,
+                main_hwnd,
+                device_tx,
+                window_hidden,
+            });
         });
 
         let class_name = to_wide_null("RyunixDeckTrayWnd");
@@ -336,6 +441,13 @@ mod win {
 }
 
 #[cfg(target_os = "windows")]
-fn run_tray_loop(tx: Sender<TrayEvent>, hwnd_tx: Sender<isize>, ctx: eframe::egui::Context) {
-    win::run(tx, hwnd_tx, ctx);
+fn run_tray_loop(
+    tx: Sender<TrayEvent>,
+    hwnd_tx: Sender<isize>,
+    ctx: eframe::egui::Context,
+    main_hwnd: isize,
+    device_tx: Sender<DeviceCommand>,
+    window_hidden: Arc<AtomicBool>,
+) {
+    win::run(tx, hwnd_tx, ctx, main_hwnd, device_tx, window_hidden);
 }

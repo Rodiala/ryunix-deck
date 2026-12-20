@@ -455,8 +455,14 @@ impl RyunixApp {
         let icon_theme = cfg.icon_theme;
         let shared_cfg = Arc::new(Mutex::new(cfg.clone()));
         let window_hidden = Arc::new(AtomicBool::new(start_minimized));
-        let tray = TrayHandle::spawn(ctx);
         let device = DeviceHandle::spawn(Arc::clone(&shared_cfg), Arc::clone(&window_hidden));
+        let main_hwnd = tray::current_thread_main_hwnd();
+        let tray = TrayHandle::spawn(
+            ctx,
+            main_hwnd,
+            device.command_sender(),
+            Arc::clone(&window_hidden),
+        );
         let sysmon = SysMonitor::new();
         Self {
             cfg,

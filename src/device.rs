@@ -100,6 +100,10 @@ impl DeviceHandle {
         let _ = self.tx.send(cmd);
     }
 
+    pub fn command_sender(&self) -> Sender<DeviceCommand> {
+        self.tx.clone()
+    }
+
     pub fn try_recv(&self) -> Option<DeviceEvent> {
         self.rx.try_recv().ok()
     }
