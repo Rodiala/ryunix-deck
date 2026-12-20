@@ -39,7 +39,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-Name: "autostart"; Description: "Start {#MyAppName} minimized in the system tray when Windows starts"; GroupDescription: "Startup:"
+Name: "autostart"; Description: "Start {#MyAppName} minimized in the system tray when Windows starts"; GroupDescription: "Startup:"; Flags: unchecked
 
 [Files]
 Source: "..\target\release\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion

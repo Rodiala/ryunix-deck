@@ -122,6 +122,41 @@ pub fn set_autostart(enabled: bool, minimized: bool) -> Result<(), String> {
     result
 }
 
+#[cfg(target_os = "windows")]
+pub fn is_autostart_enabled() -> bool {
+    use windows_sys::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
+    };
+
+    let subkey = to_wide_null(RUN_KEY_PATH);
+    let value_name = to_wide_null(RUN_VALUE_NAME);
+    let mut hkey: HKEY = std::ptr::null_mut();
+    let status =
+        unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_QUERY_VALUE, &mut hkey) };
+    if status != 0 {
+        return false;
+    }
+    let rc = unsafe {
+        RegQueryValueExW(
+            hkey,
+            value_name.as_ptr(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    unsafe {
+        RegCloseKey(hkey);
+    }
+    rc == 0
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn is_autostart_enabled() -> bool {
+    false
+}
+
 #[cfg(not(target_os = "windows"))]
 pub fn set_autostart(_enabled: bool, _minimized: bool) -> Result<(), String> {
     Err("Autostart is only supported on Windows".into())

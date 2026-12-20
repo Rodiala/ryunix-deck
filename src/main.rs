@@ -447,7 +447,11 @@ struct RyunixApp {
 
 impl RyunixApp {
     fn new(ctx: egui::Context, start_minimized: bool) -> Self {
-        let cfg = AppConfig::load();
+        let mut cfg = AppConfig::load();
+        #[cfg(target_os = "windows")]
+        {
+            cfg.start_with_windows = tray::is_autostart_enabled();
+        }
         let icon_theme = cfg.icon_theme;
         let shared_cfg = Arc::new(Mutex::new(cfg.clone()));
         let window_hidden = Arc::new(AtomicBool::new(start_minimized));
