@@ -4,6 +4,22 @@ Lightweight native Rust Windows controller for the **Sades Ryunix XD100** (Mirab
 
 Replaces the ~275 MB Qt/CEF vendor StreamDock utility with a single ~5.6 MB native binary (~50 MB RAM, <0.2% CPU).
 
+## Screenshots
+
+### Deck Editor (5×3 Grid, 3 Side LCDs, Action Library & Inspector)
+![Ryunix Deck Editor](docs/screenshots/deck.png)
+
+### Icon Library & Theme Packs
+![Icon Library](docs/screenshots/icons.png)
+
+### Wallpaper & Boot Logo (`854×480`)
+![Wallpaper Editor](docs/screenshots/wallpaper.png)
+
+### Profiles & Settings
+| Profiles | Settings & HID Diagnostics |
+| --- | --- |
+| ![Profiles](docs/screenshots/profiles.png) | ![Settings](docs/screenshots/settings.png) |
+
 ## Features
 
 - **Full 5×3 Key Grid + 3 Side LCD Windows** (`85×85` / `80×80` JPEG tiles + `854×480` full-screen BGR888 boot wallpaper via `LOG`)
@@ -47,6 +63,7 @@ Installer output: `target\installer\RyunixDeck-Setup-0.1.0.exe`
 
 ## Documentation
 
+- [CHANGELOG.md](CHANGELOG.md) — Release history and notable changes
 - [PRODUCT.md](PRODUCT.md) — Product scope and capabilities
 - [DESIGN.md](DESIGN.md) — Visual design system, palette, and keycap styles
 - [PROTOCOL.md](PROTOCOL.md) — Reverse-engineered XD100 / HSV293S USB HID protocol notes
