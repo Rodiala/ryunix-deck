@@ -145,7 +145,7 @@ pub fn card_frame() -> egui::Frame {
 }
 
 /// Elgato Stream Deck-style dark search input with painted magnifying glass and clear button.
-pub fn search_box(ui: &mut egui::Ui, text: &mut String, hint: &str) {
+pub fn search_box(ui: &mut egui::Ui, text: &mut String, hint: &str) -> egui::Response {
     egui::Frame::new()
         .fill(BG_CONTROL)
         .stroke(Stroke::new(1.0_f32, BORDER_CONTROL))
@@ -163,7 +163,7 @@ pub fn search_box(ui: &mut egui::Ui, text: &mut String, hint: &str) {
 
                 let clear_w = if text.is_empty() { 0.0 } else { 24.0 };
                 let input_w = (ui.available_width() - clear_w).max(60.0);
-                ui.add_sized(
+                let resp = ui.add_sized(
                     [input_w, 18.0],
                     egui::TextEdit::singleline(text)
                         .frame(false)
@@ -180,8 +180,11 @@ pub fn search_box(ui: &mut egui::Ui, text: &mut String, hint: &str) {
                         text.clear();
                     }
                 }
-            });
-        });
+                resp
+            })
+            .inner
+        })
+        .inner
 }
 
 pub fn draw_brand_mark(painter: &egui::Painter, rect: Rect) {

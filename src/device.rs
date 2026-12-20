@@ -307,7 +307,7 @@ fn build_full_batch(cfg: &AppConfig, sysmon: &SysMonitor) -> Vec<(usize, Vec<u8>
         } else {
             cfg.key_size_px
         };
-        let tile = render::render_key_tile_live(&cfg.active().keys[i], size, Some(snap));
+        let tile = render::render_key_tile_live(&cfg.active().active_keys()[i], size, Some(snap));
         if let Ok(jpg) = protocol::encode_key_jpeg(&tile, size, cfg.rotation_deg) {
             batch.push((i, jpg));
         }
@@ -390,6 +390,28 @@ fn apply_bg_device_control(
                 };
                 let _ = cfg.save();
                 cfg.clone()
+            });
+            if let Some(cfg) = cfg_opt {
+                let _ = push_full_cfg(dev, &cfg, bg_sysmon);
+            }
+        }
+        DeviceControlKind::NextPage | DeviceControlKind::PrevPage | DeviceControlKind::HomePage => {
+            let cfg_opt = shared_cfg.lock().ok().and_then(|mut cfg| {
+                let profile = cfg.active_mut();
+                let len = profile.page_count().max(1);
+                let cur = profile.active_page_index();
+                let target = match kind {
+                    DeviceControlKind::NextPage => (cur + 1) % len,
+                    DeviceControlKind::PrevPage => (cur + len - 1) % len,
+                    DeviceControlKind::HomePage => 0,
+                    _ => unreachable!(),
+                };
+                if target == cur {
+                    return None;
+                }
+                profile.active_page = target;
+                let _ = cfg.save();
+                Some(cfg.clone())
             });
             if let Some(cfg) = cfg_opt {
                 let _ = push_full_cfg(dev, &cfg, bg_sysmon);
@@ -697,7 +719,7 @@ fn worker_loop(
                     let snap = bg_sysmon.snapshot();
                     let mut batch = Vec::new();
                     for i in 0..KEY_COUNT {
-                        let key = &cfg.active().keys[i];
+                        let key = &cfg.active().active_keys()[i];
                         if let Action::SystemMonitor { metric } = key.action {
                             let (_, val, _) = snap.format_metric(metric);
                             if last_bg_metric_text.get(&i).map(String::as_str) != Some(val.as_str()) {
@@ -748,7 +770,7 @@ fn worker_loop(
                                 (
                                     cfg.press_debounce_ms,
                                     cfg.active()
-                                        .keys
+                                        .active_keys()
                                         .get(logical)
                                         .map(|k| (k.activation_mode, k.action.clone())),
                                 )

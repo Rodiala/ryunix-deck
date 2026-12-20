@@ -314,6 +314,18 @@ fn action_catalog() -> Vec<ActionCatalogItem> {
             Action::DeviceControl { kind: DeviceControlKind::PrevProfile }
         })
         .with_hint("Cycle back to the previous deck profile"),
+        ActionCatalogItem::new("Device", "Next Page", IconId::Forward, "NEXT PG", |_| {
+            Action::DeviceControl { kind: DeviceControlKind::NextPage }
+        })
+        .with_hint("Switch to the next page in this profile"),
+        ActionCatalogItem::new("Device", "Previous Page", IconId::Back, "PREV PG", |_| {
+            Action::DeviceControl { kind: DeviceControlKind::PrevPage }
+        })
+        .with_hint("Switch to the previous page in this profile"),
+        ActionCatalogItem::new("Device", "Home Page", IconId::Desktop, "HOME", |_| {
+            Action::DeviceControl { kind: DeviceControlKind::HomePage }
+        })
+        .with_hint("Return to Page 1 (Home) of this profile"),
         ActionCatalogItem::new("Device", "Sync Display", IconId::Refresh, "SYNC", |_| {
             Action::DeviceControl { kind: DeviceControlKind::SyncAll }
         })
@@ -382,7 +394,8 @@ fn main() -> eframe::Result<()> {
         .with_title("Ryunix Deck — XD100 Controller")
         .with_inner_size([1240.0, 720.0])
         .with_min_inner_size([960.0, 580.0])
-        .with_visible(!start_minimized);
+        .with_visible(!start_minimized)
+        .with_active(!start_minimized);
     if let Some(icon) = load_app_icon() {
         viewport = viewport.with_icon(icon);
     }
@@ -404,6 +417,8 @@ struct RyunixApp {
     cfg: AppConfig,
     shared_cfg: Arc<Mutex<AppConfig>>,
     window_hidden: Arc<AtomicBool>,
+    main_hwnd: isize,
+    startup_hide_frames: u8,
     tray: TrayHandle,
     really_quit: bool,
     device: DeviceHandle,
@@ -424,8 +439,8 @@ struct RyunixApp {
     last_sysmon_hw_sync: Instant,
     last_metric_text: HashMap<usize, String>,
     action_search: String,
-    icon_theme: KeyTheme,
     icon_gallery_search: String,
+    delete_page_confirm: Option<(usize, Instant)>,
     new_profile_name: String,
     rename_profile_buf: String,
     renaming_profile: Option<usize>,
@@ -442,7 +457,9 @@ struct RyunixApp {
     wallpaper_show_grid: bool,
     app_picker_key: Option<usize>,
     app_picker_search: String,
+    app_picker_focus_search: bool,
     installed_apps: Vec<app_icon::InstalledApp>,
+    toast: Option<(String, String, Instant)>,
 }
 
 impl RyunixApp {
@@ -452,11 +469,13 @@ impl RyunixApp {
         {
             cfg.start_with_windows = tray::is_autostart_enabled();
         }
-        let icon_theme = cfg.icon_theme;
         let shared_cfg = Arc::new(Mutex::new(cfg.clone()));
         let window_hidden = Arc::new(AtomicBool::new(start_minimized));
         let device = DeviceHandle::spawn(Arc::clone(&shared_cfg), Arc::clone(&window_hidden));
         let main_hwnd = tray::current_thread_main_hwnd();
+        if start_minimized {
+            tray::prepare_hidden_startup(main_hwnd);
+        }
         let tray = TrayHandle::spawn(
             ctx,
             main_hwnd,
@@ -468,6 +487,8 @@ impl RyunixApp {
             cfg,
             shared_cfg,
             window_hidden,
+            main_hwnd,
+            startup_hide_frames: if start_minimized { 2 } else { 0 },
             tray,
             really_quit: false,
             device,
@@ -488,8 +509,8 @@ impl RyunixApp {
             last_sysmon_hw_sync: Instant::now() - Duration::from_secs(5),
             last_metric_text: HashMap::new(),
             action_search: String::new(),
-            icon_theme,
             icon_gallery_search: String::new(),
+            delete_page_confirm: None,
             new_profile_name: String::new(),
             rename_profile_buf: String::new(),
             renaming_profile: None,
@@ -506,7 +527,9 @@ impl RyunixApp {
             wallpaper_show_grid: true,
             app_picker_key: None,
             app_picker_search: String::new(),
+            app_picker_focus_search: false,
             installed_apps: Vec::new(),
+            toast: None,
         }
     }
 
@@ -515,6 +538,7 @@ impl RyunixApp {
             self.installed_apps = app_icon::list_installed_apps();
         }
         self.app_picker_search.clear();
+        self.app_picker_focus_search = true;
         self.app_picker_key = Some(idx);
     }
 
@@ -526,8 +550,8 @@ impl RyunixApp {
             p if p.eq_ignore_ascii_case("ms-screenclip:") => IconId::Screenshot,
             _ => IconId::Folder,
         };
-        let (bg, fg) = style_colors(fallback_icon, self.icon_theme);
-        let style = if self.icon_theme == KeyTheme::NeonFrame {
+        let (bg, fg) = style_colors(fallback_icon, self.cfg.icon_theme);
+        let style = if self.cfg.icon_theme == KeyTheme::NeonFrame {
             KeyStyle::Framed
         } else {
             KeyStyle::Standard
@@ -538,13 +562,14 @@ impl RyunixApp {
         } else {
             app_name.trim().to_string()
         };
-        let k = &mut self.cfg.active_mut().keys[idx];
+        let theme = self.cfg.icon_theme;
+        let k = &mut self.cfg.active_mut().active_keys_mut()[idx];
         k.action = Action::OpenApp {
             path: app_path.to_string(),
             args: String::new(),
         };
         k.style = style;
-        k.theme = self.icon_theme;
+        k.theme = theme;
         k.bg_color = bg;
         k.fg_color = fg;
         k.show_border = false;
@@ -615,11 +640,15 @@ impl RyunixApp {
                             Vec2::new(search_w, 28.0),
                             Layout::left_to_right(Align::Center),
                             |ui| {
-                                ui_theme::search_box(
+                                let resp = ui_theme::search_box(
                                     ui,
                                     &mut self.app_picker_search,
                                     "Search installed apps",
                                 );
+                                if self.app_picker_focus_search {
+                                    resp.request_focus();
+                                    self.app_picker_focus_search = false;
+                                }
                             },
                         );
                     },
@@ -778,7 +807,7 @@ impl RyunixApp {
         let snap = self.sysmon.snapshot();
         let mut changed_slots = Vec::new();
         for i in 0..KEY_COUNT {
-            if let Action::SystemMonitor { metric } = self.cfg.active().keys[i].action {
+            if let Action::SystemMonitor { metric } = self.cfg.active().active_keys()[i].action {
                 let (_, val, _) = snap.format_metric(metric);
                 let prev = self.last_metric_text.get(&i).map(String::as_str);
                 if prev != Some(val.as_str()) {
@@ -799,7 +828,7 @@ impl RyunixApp {
             let mut batch = Vec::with_capacity(changed_slots.len());
             for i in changed_slots {
                 let size = self.slot_size_px(i);
-                let tile = render::render_key_tile_live(&self.cfg.active().keys[i], size, Some(snap));
+                let tile = render::render_key_tile_live(&self.cfg.active().active_keys()[i], size, Some(snap));
                 if let Ok(jpg) = protocol::encode_key_jpeg(&tile, size, rot) {
                     batch.push((i, jpg));
                 }
@@ -827,11 +856,11 @@ impl RyunixApp {
         let (bg, fg) = if let Some(accent) = item.default_accent {
             ([0, 0, 0], accent)
         } else {
-            style_colors(item.icon, self.icon_theme)
+            style_colors(item.icon, self.cfg.icon_theme)
         };
         let style = if matches!(action, Action::SystemMonitor { .. }) {
             item.default_style
-        } else if self.icon_theme == KeyTheme::NeonFrame {
+        } else if self.cfg.icon_theme == KeyTheme::NeonFrame {
             KeyStyle::Framed
         } else {
             item.default_style
@@ -845,13 +874,14 @@ impl RyunixApp {
         let display_name = picked_app_label
             .clone()
             .unwrap_or_else(|| item.name.to_uppercase());
-        let k = &mut self.cfg.active_mut().keys[idx];
+        let theme = self.cfg.icon_theme;
+        let k = &mut self.cfg.active_mut().active_keys_mut()[idx];
         k.action = action;
         k.style = style;
         k.theme = if matches!(item.default_style, KeyStyle::LiquidGauge | KeyStyle::RingGauge) {
             KeyTheme::MinimalDark
         } else {
-            self.icon_theme
+            theme
         };
         k.bg_color = bg;
         k.fg_color = fg;
@@ -894,7 +924,7 @@ impl RyunixApp {
         let mut updated = 0usize;
         let mut skipped_custom = 0usize;
         for profile in &mut self.cfg.profiles {
-            for key in &mut profile.keys {
+            for key in profile.all_pages_mut().flat_map(|page| page.iter_mut()) {
                 if matches!(key.style, KeyStyle::LiquidGauge | KeyStyle::RingGauge)
                     || matches!(key.action, Action::SystemMonitor { .. })
                 {
@@ -924,7 +954,6 @@ impl RyunixApp {
                 updated += 1;
             }
         }
-        self.icon_theme = theme;
         self.cfg.icon_theme = theme;
         self.save_config();
         self.dirty_preview = [true; KEY_COUNT];
@@ -948,7 +977,7 @@ impl RyunixApp {
         if a == b || a >= KEY_COUNT || b >= KEY_COUNT {
             return;
         }
-        self.cfg.active_mut().keys.swap(a, b);
+        self.cfg.active_mut().active_keys_mut().swap(a, b);
         self.selected_key = b;
         self.config_dirty = true;
         self.last_metric_text.clear();
@@ -961,7 +990,7 @@ impl RyunixApp {
         if idx >= KEY_COUNT {
             return;
         }
-        self.cfg.active_mut().keys[idx] = KeyConfig::default();
+        self.cfg.active_mut().active_keys_mut()[idx] = KeyConfig::default();
         self.last_metric_text.remove(&idx);
         self.save_config();
         self.dirty_preview[idx] = true;
@@ -1017,13 +1046,22 @@ impl RyunixApp {
                 self.last_event_text = "Column 6 is display-only — drop apps on columns 1–5".into();
                 return;
             }
+            let theme = self.cfg.icon_theme;
+            let (bg, fg) = style_colors(IconId::Folder, theme);
             let icon_res = app_icon::extract_app_icon_png(&path_str);
-            let k = &mut self.cfg.active_mut().keys[target];
+            let k = &mut self.cfg.active_mut().active_keys_mut()[target];
             k.action = Action::OpenApp {
                 path: path_str.clone(),
                 args: String::new(),
             };
-            k.bg_color = [0, 0, 0];
+            k.theme = theme;
+            k.style = if theme == KeyTheme::NeonFrame {
+                KeyStyle::Framed
+            } else {
+                KeyStyle::Standard
+            };
+            k.bg_color = bg;
+            k.fg_color = fg;
             k.show_border = false;
             if let Ok(png) = icon_res {
                 k.icon_path = Some(png.to_string_lossy().to_string());
@@ -1053,7 +1091,7 @@ impl RyunixApp {
             self.config_dirty = true;
             self.sync_single_key(target);
         } else if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif") {
-            let k = &mut self.cfg.active_mut().keys[target];
+            let k = &mut self.cfg.active_mut().active_keys_mut()[target];
             k.icon_path = Some(path_str);
             k.icon_id = None;
             k.icon_fit = IconFit::Cover;
@@ -1105,11 +1143,21 @@ impl RyunixApp {
 
     fn pull_bg_config_changes(&mut self) {
         if let Ok(shared) = self.shared_cfg.lock() {
+            let page_changed = shared.profiles.get(shared.active_profile).map(|p| p.active_page_index())
+                != self.cfg.profiles.get(self.cfg.active_profile).map(|p| p.active_page_index());
             if shared.active_profile != self.cfg.active_profile
+                || page_changed
                 || shared.brightness != self.cfg.brightness
             {
                 self.cfg.active_profile = shared.active_profile;
+                if let (Some(src), Some(dst)) = (
+                    shared.profiles.get(shared.active_profile),
+                    self.cfg.profiles.get_mut(self.cfg.active_profile),
+                ) {
+                    dst.active_page = src.active_page_index();
+                }
                 self.cfg.brightness = shared.brightness;
+                self.last_metric_text.clear();
                 self.dirty_preview = [true; KEY_COUNT];
             }
         }
@@ -1149,7 +1197,7 @@ impl RyunixApp {
         let snap = self.sysmon.snapshot();
         for i in 0..KEY_COUNT {
             let size = self.slot_size_px(i);
-            let tile = render::render_key_tile_live(&self.cfg.active().keys[i], size, Some(snap));
+            let tile = render::render_key_tile_live(&self.cfg.active().active_keys()[i], size, Some(snap));
             match protocol::encode_key_jpeg(&tile, size, rot) {
                 Ok(jpg) => batch.push((i, jpg)),
                 Err(e) => {
@@ -1171,7 +1219,7 @@ impl RyunixApp {
         let size = self.slot_size_px(idx);
         let rot = self.cfg.rotation_deg;
         let tile = render::render_key_tile_live(
-            &self.cfg.active().keys[idx],
+            &self.cfg.active().active_keys()[idx],
             size,
             Some(self.sysmon.snapshot()),
         );
@@ -1243,14 +1291,226 @@ impl RyunixApp {
     fn switch_profile_by_index(&mut self, pos: usize) {
         if pos < self.cfg.profiles.len() {
             self.cfg.active_profile = pos;
+            self.delete_page_confirm = None;
             self.toggle_cursor = [0; KEY_COUNT];
             self.press_tracker.reset_all();
+            self.last_metric_text.clear();
             self.dirty_preview = [true; KEY_COUNT];
             self.save_config();
             if self.connected {
                 self.sync_all_keys();
             }
             self.last_event_text = format!("Switched to profile '{}'", self.cfg.active().name);
+        }
+    }
+
+    fn show_toast(&mut self, title: impl Into<String>, body: impl Into<String>) {
+        self.toast = Some((title.into(), body.into(), Instant::now()));
+    }
+
+    fn render_toast(&mut self, ctx: &egui::Context) {
+        const TOAST_DURATION: f32 = 5.0;
+        const ENTER_ANIM: f32 = 0.24;
+        const EXIT_ANIM: f32 = 0.25;
+
+        let Some((title, body, created_at)) = self.toast.clone() else {
+            return;
+        };
+        let elapsed = created_at.elapsed().as_secs_f32();
+        if elapsed >= TOAST_DURATION {
+            self.toast = None;
+            return;
+        }
+        let remaining = (TOAST_DURATION - elapsed).max(0.0);
+        let progress = (remaining / TOAST_DURATION).clamp(0.0, 1.0);
+
+        // Smooth popup entrance (ease-out back for gentle pop) + clean exit fade.
+        let enter_t = (elapsed / ENTER_ANIM).clamp(0.0, 1.0);
+        let c1 = 1.70158_f32;
+        let c3 = c1 + 1.0;
+        let enter_pop = 1.0 + c3 * (enter_t - 1.0).powi(3) + c1 * (enter_t - 1.0).powi(2);
+        let exit_t = (remaining / EXIT_ANIM).clamp(0.0, 1.0);
+        let alpha = (enter_t / 0.7).clamp(0.0, 1.0) * exit_t;
+        let offset_y = (1.0 - enter_pop) * -22.0;
+        let offset_x = (1.0 - enter_pop) * 10.0;
+
+        let mut dismiss = false;
+        let toast_w = 336.0;
+        egui::Area::new(egui::Id::new("top_right_toast"))
+            .anchor(
+                egui::Align2::RIGHT_TOP,
+                Vec2::new(-18.0 + offset_x, 62.0 + offset_y),
+            )
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                ui.multiply_opacity(alpha);
+                let frame_resp = egui::Frame::new()
+                    .fill(Color32::from_rgb(20, 27, 40))
+                    .stroke(Stroke::new(1.5_f32, ACCENT))
+                    .corner_radius(CornerRadius::same(10))
+                    .shadow(egui::Shadow {
+                        offset: [0, 8],
+                        blur: 22,
+                        spread: 2,
+                        color: Color32::from_rgba_unmultiplied(0, 0, 0, 165),
+                    })
+                    .inner_margin(Margin {
+                        left: 14,
+                        right: 12,
+                        top: 12,
+                        bottom: 16,
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width(toast_w);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 10.0;
+                            let (badge_r, _) =
+                                ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
+                            ui.painter().circle_filled(
+                                badge_r.center(),
+                                11.0,
+                                ACCENT_SOFT,
+                            );
+                            ui.painter().circle_stroke(
+                                badge_r.center(),
+                                11.0,
+                                Stroke::new(1.2_f32, ACCENT),
+                            );
+                            ui.painter().text(
+                                badge_r.center(),
+                                egui::Align2::CENTER_CENTER,
+                                "i",
+                                FontId::proportional(13.0),
+                                ACCENT,
+                            );
+
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 3.0;
+                                ui.set_width(toast_w - 58.0);
+                                ui.label(
+                                    RichText::new(&title)
+                                        .size(13.5)
+                                        .strong()
+                                        .color(Color32::from_rgb(245, 248, 255)),
+                                );
+                                ui.label(
+                                    RichText::new(&body)
+                                        .size(12.0)
+                                        .color(Color32::from_rgb(205, 214, 228)),
+                                );
+                            });
+
+                            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                                let (xr, xresp) =
+                                    ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
+                                if xresp.hovered() {
+                                    ui.painter().circle_filled(
+                                        xr.center(),
+                                        10.0,
+                                        Color32::from_rgba_unmultiplied(255, 255, 255, 26),
+                                    );
+                                }
+                                let xc = xr.center();
+                                let xs = Stroke::new(
+                                    1.6_f32,
+                                    if xresp.hovered() {
+                                        Color32::WHITE
+                                    } else {
+                                        TEXT_SECONDARY
+                                    },
+                                );
+                                ui.painter().line_segment(
+                                    [xc + Vec2::new(-3.8, -3.8), xc + Vec2::new(3.8, 3.8)],
+                                    xs,
+                                );
+                                ui.painter().line_segment(
+                                    [xc + Vec2::new(-3.8, 3.8), xc + Vec2::new(3.8, -3.8)],
+                                    xs,
+                                );
+                                if xresp.clicked() {
+                                    dismiss = true;
+                                }
+                            });
+                        });
+                    });
+
+                // Animated progress bar draining from right to left along the bottom edge.
+                let card_rect = frame_resp.response.rect;
+                let bar_h = 4.0_f32;
+                let bar_inset = 10.0_f32;
+                let track = Rect::from_min_max(
+                    Pos2::new(card_rect.min.x + bar_inset, card_rect.max.y - bar_h - 4.0),
+                    Pos2::new(card_rect.max.x - bar_inset, card_rect.max.y - 4.0),
+                );
+                let fill_w = track.width() * progress;
+                let fill = Rect::from_min_max(
+                    track.min,
+                    Pos2::new(track.min.x + fill_w, track.max.y),
+                );
+                let painter = ui.painter();
+                painter.rect_filled(
+                    track,
+                    2.0,
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 28),
+                );
+                if fill_w > 0.5 {
+                    painter.rect_filled(fill, 2.0, ACCENT);
+                }
+            });
+
+        if dismiss {
+            self.toast = None;
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
+    }
+
+    fn switch_page_by_index(&mut self, page: usize) {
+        let page_count = self.cfg.active().page_count();
+        if page < page_count {
+            self.cfg.active_mut().active_page = page;
+            self.delete_page_confirm = None;
+            self.toggle_cursor = [0; KEY_COUNT];
+            self.press_tracker.reset_all();
+            self.last_metric_text.clear();
+            self.dirty_preview = [true; KEY_COUNT];
+            self.save_config();
+            if self.connected {
+                self.sync_all_keys();
+            }
+            let suffix = if page == 0 { " (Home)" } else { "" };
+            self.last_event_text = format!(
+                "Switched to Page {} / {}{}",
+                page + 1,
+                page_count,
+                suffix
+            );
+        }
+    }
+
+    fn add_page_and_toast(&mut self) {
+        let Some(new_idx) = self.cfg.active_mut().add_page() else {
+            self.last_event_text = format!("Maximum of {} pages per profile reached", config::MAX_PAGES);
+            return;
+        };
+        self.switch_page_by_index(new_idx);
+        self.show_toast(
+            format!("Page {} Created", new_idx + 1),
+            "Add Next/Prev or Home shortcuts so you can switch between pages from your deck.",
+        );
+    }
+
+    fn remove_active_page(&mut self) {
+        let cur = self.cfg.active().active_page_index();
+        self.delete_page_confirm = None;
+        if cur == 0 {
+            self.last_event_text = "Home page cannot be deleted".into();
+            return;
+        }
+        if self.cfg.active_mut().remove_page(cur) {
+            let next = self.cfg.active().active_page_index();
+            self.switch_page_by_index(next);
+            self.last_event_text = format!("Deleted Page {}", cur + 1);
         }
     }
 
@@ -1304,6 +1564,27 @@ impl RyunixApp {
                 let prev = (self.cfg.active_profile + len - 1) % len;
                 self.switch_profile_by_index(prev);
             }
+            DeviceControlKind::NextPage => {
+                let len = self.cfg.active().page_count();
+                if len > 1 {
+                    let next = (self.cfg.active().active_page_index() + 1) % len;
+                    self.switch_page_by_index(next);
+                } else {
+                    self.last_event_text = "Only 1 page in this profile — click + to add a page".into();
+                }
+            }
+            DeviceControlKind::PrevPage => {
+                let len = self.cfg.active().page_count();
+                if len > 1 {
+                    let prev = (self.cfg.active().active_page_index() + len - 1) % len;
+                    self.switch_page_by_index(prev);
+                } else {
+                    self.last_event_text = "Only 1 page in this profile — click + to add a page".into();
+                }
+            }
+            DeviceControlKind::HomePage => {
+                self.switch_page_by_index(0);
+            }
             DeviceControlKind::SyncAll => {
                 self.sync_all_keys();
                 self.last_event_text = "Synced all 18 slots to XD100".into();
@@ -1342,7 +1623,7 @@ impl RyunixApp {
     }
 
     fn trigger_key_action(&mut self, idx: usize) {
-        let action = self.cfg.active().keys[idx].action.clone();
+        let action = self.cfg.active().active_keys()[idx].action.clone();
         if let Action::ToggleAction { actions } = action {
             if actions.is_empty() {
                 self.last_event_text = format!("Key {} cycle is empty", idx + 1);
@@ -1423,7 +1704,7 @@ impl RyunixApp {
                             self.last_event_text = "Woke XD100 from idle sleep".into();
                         } else {
                             let (mode, action) = {
-                                let k = &self.cfg.active().keys[logical];
+                                let k = &self.cfg.active().active_keys()[logical];
                                 (k.activation_mode, k.action.clone())
                             };
                             match self.press_tracker.evaluate(
@@ -1473,7 +1754,7 @@ impl RyunixApp {
             return;
         }
         let tile = render::render_key_tile_live(
-            &self.cfg.active().keys[idx],
+            &self.cfg.active().active_keys()[idx],
             128,
             Some(self.sysmon.snapshot()),
         )
@@ -1965,7 +2246,7 @@ impl RyunixApp {
                                 let (bg, fg) = if let Some(acc) = item.default_accent {
                                     ([0, 0, 0], acc)
                                 } else {
-                                    style_colors(item.icon, self.icon_theme)
+                                    style_colors(item.icon, self.cfg.icon_theme)
                                 };
                                 let (row_r, resp) = ui.allocate_exact_size(
                                     Vec2::new(ui.available_width(), 30.0),
@@ -1991,7 +2272,7 @@ impl RyunixApp {
                                     Stroke::new(
                                         1.0_f32,
                                         if item.default_style == KeyStyle::Framed
-                                            || self.icon_theme == KeyTheme::NeonFrame
+                                            || self.cfg.icon_theme == KeyTheme::NeonFrame
                                         {
                                             Color32::from_rgb(fg[0], fg[1], fg[2])
                                         } else {
@@ -2150,7 +2431,7 @@ impl RyunixApp {
 
                 ui.add_space(10.0);
 
-                let key = &mut self.cfg.active_mut().keys[idx];
+                let key = &mut self.cfg.active_mut().active_keys_mut()[idx];
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.horizontal(|ui| {
                         // Left: Large square tile preview + Icon / Image buttons.
@@ -2237,7 +2518,6 @@ impl RyunixApp {
                                     .show_ui(ui, |ui| {
                                         for th in KeyTheme::ALL {
                                             if ui.selectable_value(&mut key.theme, th, th.label()).changed() {
-                                                self.icon_theme = th;
                                                 let ic = key.icon_id.or_else(|| {
                                                     config::default_streamdeck_icon_for_action(&key.action)
                                                 });
@@ -2248,6 +2528,8 @@ impl RyunixApp {
                                                 }
                                                 if th == KeyTheme::NeonFrame {
                                                     key.style = KeyStyle::Framed;
+                                                } else if key.style == KeyStyle::Framed {
+                                                    key.style = KeyStyle::Standard;
                                                 }
                                                 changed = true;
                                             }
@@ -2324,7 +2606,6 @@ impl RyunixApp {
         if clear_this {
             self.clear_key_slot(idx);
         } else if changed {
-            self.cfg.icon_theme = self.icon_theme;
             self.last_metric_text.remove(&idx);
             self.config_dirty = true;
             self.sync_single_key(idx);
@@ -2345,14 +2626,83 @@ impl RyunixApp {
         }
 
         let max_by_w = (ui.available_width() - 120.0) / 6.0;
-        let max_by_h = (ui.available_height() - 110.0) / 3.0;
+        let max_by_h = (ui.available_height() - 172.0) / 3.0;
         let tile_size = max_by_w.min(max_by_h).clamp(62.0, 96.0);
         let gap = 11.0;
         let strip_gap = 20.0;
         let bezel_w = tile_size * COLS as f32 + gap * 4.0 + strip_gap + 44.0;
+        let bezel_outer_w = bezel_w + 48.0;
+
+        let page_count = self.cfg.active().page_count();
+        let active_page = self.cfg.active().active_page_index();
+        let mut request_confirm_delete = false;
+        let mut perform_delete_page = false;
+
+        // Auto-expire delete confirmation after 4 seconds.
+        let is_confirming_delete = match self.delete_page_confirm {
+            Some((p, started)) if p == active_page && active_page > 0 && started.elapsed() < Duration::from_secs(4) => {
+                ctx.request_repaint_after(Duration::from_millis(200));
+                true
+            }
+            Some(_) => {
+                self.delete_page_confirm = None;
+                false
+            }
+            None => false,
+        };
 
         ui.vertical_centered(|ui| {
-            ui.add_space(((ui.available_height() - (tile_size * 3.0 + gap * 2.0 + 78.0)) * 0.4).max(4.0));
+            ui.add_space(((ui.available_height() - (tile_size * 3.0 + gap * 2.0 + 146.0)) * 0.4).max(4.0));
+
+            // Outer top toolbar aligned with the device bezel: visible 2-click Delete Page for non-Home pages.
+            ui.allocate_ui_with_layout(
+                Vec2::new(bezel_outer_w, 28.0),
+                Layout::right_to_left(Align::Center),
+                |ui| {
+                    if page_count > 1 && active_page > 0 {
+                        let btn_label = if is_confirming_delete {
+                            "Confirm Delete"
+                        } else {
+                            "Delete Page"
+                        };
+                        let btn_fill = if is_confirming_delete {
+                            ERROR
+                        } else {
+                            Color32::from_rgb(48, 28, 30)
+                        };
+                        let btn_stroke = if is_confirming_delete {
+                            Color32::from_rgb(252, 165, 165)
+                        } else {
+                            Color32::from_rgb(220, 82, 82)
+                        };
+                        let btn_fg = if is_confirming_delete {
+                            Color32::WHITE
+                        } else {
+                            Color32::from_rgb(252, 165, 165)
+                        };
+                        let btn = egui::Button::new(
+                            RichText::new(btn_label).size(12.0).strong().color(btn_fg),
+                        )
+                        .fill(btn_fill)
+                        .stroke(Stroke::new(1.2_f32, btn_stroke))
+                        .corner_radius(CornerRadius::same(7))
+                        .min_size(Vec2::new(if is_confirming_delete { 118.0 } else { 96.0 }, 26.0));
+                        let tip = if is_confirming_delete {
+                            format!("Click again to permanently delete Page {}", active_page + 1)
+                        } else {
+                            format!("Delete Page {} (click twice to confirm)", active_page + 1)
+                        };
+                        if ui.add(btn).on_hover_text(tip).clicked() {
+                            if is_confirming_delete {
+                                perform_delete_page = true;
+                            } else {
+                                request_confirm_delete = true;
+                            }
+                        }
+                    }
+                },
+            );
+            ui.add_space(6.0);
 
             // Neutral graphite matte bezel matching live Elgato Stream Deck window (#2D2D2D canvas).
             egui::Frame::new()
@@ -2479,6 +2829,124 @@ impl RyunixApp {
                         }
                     }
                 });
+
+            ui.add_space(10.0);
+            let mut switch_page: Option<usize> = None;
+            let mut add_page_now = false;
+            let pill_h = 26.0_f32;
+            let pill_r = 13.0_f32;
+            let gap_x = 6.0_f32;
+            let page_w = |p: usize| if p == 0 { 58.0_f32 } else { 62.0_f32 };
+            let mut bar_w = (0..page_count).map(page_w).sum::<f32>()
+                + (page_count.saturating_sub(1)) as f32 * gap_x;
+            if page_count < config::MAX_PAGES {
+                bar_w += gap_x + pill_h;
+            }
+            ui.horizontal(|ui| {
+                ui.add_space(((ui.available_width() - bar_w) * 0.5).max(0.0));
+                ui.spacing_mut().item_spacing.x = gap_x;
+                for p in 0..page_count {
+                    let is_cur = p == active_page;
+                    let label = if p == 0 {
+                        "Home".to_string()
+                    } else {
+                        format!("Page {}", p + 1)
+                    };
+                    let (rect, resp) =
+                        ui.allocate_exact_size(Vec2::new(page_w(p), pill_h), Sense::click());
+                    let fill = if is_cur {
+                        ACCENT_SOFT
+                    } else if resp.hovered() {
+                        Color32::from_rgb(56, 62, 74)
+                    } else {
+                        BG_CONTROL
+                    };
+                    let border = if is_cur {
+                        ACCENT
+                    } else if resp.hovered() {
+                        Color32::from_rgb(104, 114, 132)
+                    } else {
+                        BORDER_HAIRLINE
+                    };
+                    ui.painter().rect_filled(rect, pill_r, fill);
+                    ui.painter().rect_stroke(
+                        rect,
+                        pill_r,
+                        Stroke::new(1.0_f32, border),
+                        egui::StrokeKind::Inside,
+                    );
+                    ui.painter().text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        label,
+                        FontId::proportional(11.5),
+                        if is_cur || resp.hovered() {
+                            TEXT_PRIMARY
+                        } else {
+                            TEXT_SECONDARY
+                        },
+                    );
+                    if resp.clicked() && !is_cur {
+                        switch_page = Some(p);
+                    }
+                }
+                if page_count < config::MAX_PAGES {
+                    let (rect, resp) =
+                        ui.allocate_exact_size(Vec2::splat(pill_h), Sense::click());
+                    let fill = if resp.hovered() {
+                        Color32::from_rgb(56, 62, 74)
+                    } else {
+                        BG_CONTROL
+                    };
+                    let border = if resp.hovered() {
+                        ACCENT
+                    } else {
+                        BORDER_HAIRLINE
+                    };
+                    ui.painter().rect_filled(rect, pill_r, fill);
+                    ui.painter().rect_stroke(
+                        rect,
+                        pill_r,
+                        Stroke::new(1.0_f32, border),
+                        egui::StrokeKind::Inside,
+                    );
+                    let c = rect.center();
+                    let s = Stroke::new(
+                        1.7_f32,
+                        if resp.hovered() {
+                            Color32::WHITE
+                        } else {
+                            TEXT_PRIMARY
+                        },
+                    );
+                    ui.painter()
+                        .line_segment([c + Vec2::new(-4.5, 0.0), c + Vec2::new(4.5, 0.0)], s);
+                    ui.painter()
+                        .line_segment([c + Vec2::new(0.0, -4.5), c + Vec2::new(0.0, 4.5)], s);
+                    if resp
+                        .on_hover_text(format!(
+                            "Add new page (max {} pages per profile)",
+                            config::MAX_PAGES
+                        ))
+                        .clicked()
+                    {
+                        add_page_now = true;
+                    }
+                }
+            });
+            if request_confirm_delete {
+                self.delete_page_confirm = Some((active_page, Instant::now()));
+                self.last_event_text = format!(
+                    "Click 'Confirm Delete' to permanently remove Page {}",
+                    active_page + 1
+                );
+            } else if perform_delete_page {
+                self.remove_active_page();
+            } else if let Some(p) = switch_page {
+                self.switch_page_by_index(p);
+            } else if add_page_now {
+                self.add_page_and_toast();
+            }
         });
     }
 
@@ -2500,19 +2968,28 @@ impl RyunixApp {
                 );
                 ui.add_space(12.0);
                 ui.label(RichText::new("Pack").size(12.5).color(TEXT_SECONDARY));
+                let mut theme_changed = false;
                 for th in KeyTheme::ALL {
-                    if ui.selectable_value(&mut self.icon_theme, th, th.label()).changed() {
-                        self.cfg.icon_theme = th;
-                        self.config_dirty = true;
+                    if ui
+                        .selectable_value(&mut self.cfg.icon_theme, th, th.label())
+                        .changed()
+                    {
+                        theme_changed = true;
                     }
+                }
+                if theme_changed {
+                    self.save_config();
+                    self.last_event_text = format!(
+                        "Saved default theme pack: {}",
+                        self.cfg.icon_theme.label()
+                    );
                 }
                 if ui
                     .add(ui_theme::primary_button("Apply Theme to Deck"))
                     .on_hover_text("Apply the selected icon pack style across non-gauge buttons (preserves app icons)")
                     .clicked()
                 {
-                    let th = self.icon_theme;
-                    self.cfg.icon_theme = th;
+                    let th = self.cfg.icon_theme;
                     self.apply_theme_to_deck(th);
                 }
             });
@@ -2540,7 +3017,7 @@ impl RyunixApp {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
-                    let active_theme = self.icon_theme;
+                    let active_theme = self.cfg.icon_theme;
                     for icon in filtered {
                         let tex_id = self.ensure_theme_icon_texture(ctx, icon, active_theme);
                         let (card_r, resp) =
@@ -2580,9 +3057,9 @@ impl RyunixApp {
 
         if let Some(icon) = picked {
             let idx = self.selected_key;
-            let theme = self.icon_theme;
+            let theme = self.cfg.icon_theme;
             let (bg, fg) = style_colors(icon, theme);
-            let k = &mut self.cfg.active_mut().keys[idx];
+            let k = &mut self.cfg.active_mut().active_keys_mut()[idx];
             k.icon_id = Some(icon);
             k.icon_path = None;
             k.theme = theme;
@@ -2800,14 +3277,8 @@ impl RyunixApp {
             for i in 0..profile_count {
                 let is_active = i == self.cfg.active_profile;
                 let name = self.cfg.profiles[i].name.clone();
-                let assigned = self.cfg.profiles[i]
-                    .keys
-                    .iter()
-                    .enumerate()
-                    .filter(|(k, cfg)| {
-                        !protocol::is_lcd_only(*k) && !matches!(cfg.action, Action::None)
-                    })
-                    .count();
+                let page_count = self.cfg.profiles[i].page_count();
+                let assigned = self.cfg.profiles[i].configured_button_count();
 
                 ui_theme::card_frame().show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -2857,9 +3328,13 @@ impl RyunixApp {
                                     }
                                 });
                                 ui.label(
-                                    RichText::new(format!("{assigned} / 15 buttons configured"))
-                                        .size(11.5)
-                                        .color(TEXT_MUTED),
+                                    RichText::new(if page_count > 1 {
+                                        format!("{assigned} / {} buttons configured · {page_count} pages", page_count * 15)
+                                    } else {
+                                        format!("{assigned} / 15 buttons configured")
+                                    })
+                                    .size(11.5)
+                                    .color(TEXT_MUTED),
                                 );
                             });
                         }
@@ -3257,6 +3732,8 @@ fn render_action_inspector(
                             key.icon_id = None;
                             key.icon_path = None;
                             key.label = metric.short_header().into();
+                        } else if matches!(proto, Action::OpenApp { ref path, .. } if path.is_empty()) {
+                            open_app_picker = true;
                         }
                         key.action = proto;
                         changed = true;
@@ -3629,7 +4106,7 @@ impl RyunixApp {
             DragPayload::KeySlot(src_idx) => {
                 drop_target.is_none()
                     && outside_grid
-                    && !is_key_empty(&self.cfg.active().keys[src_idx])
+                    && !is_key_empty(&self.cfg.active().active_keys()[src_idx])
             }
             DragPayload::CatalogItem(_) => false,
         };
@@ -3728,6 +4205,18 @@ impl eframe::App for RyunixApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_tray(ctx);
 
+        if self.startup_hide_frames > 0 {
+            self.startup_hide_frames -= 1;
+            if self.startup_hide_frames == 0 {
+                if self.window_hidden.load(Ordering::Relaxed) {
+                    tray::finish_hidden_startup(self.main_hwnd);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                }
+            } else {
+                ctx.request_repaint();
+            }
+        }
+
         if ctx.input(|i| i.viewport().close_requested())
             && self.cfg.close_to_tray
             && !self.really_quit
@@ -3751,6 +4240,7 @@ impl eframe::App for RyunixApp {
         self.render_top_header(ctx);
         self.render_status_bar(ctx);
         self.render_app_picker_modal(ctx);
+        self.render_toast(ctx);
 
         if self.page == Page::Deck {
             self.render_action_library(ctx);

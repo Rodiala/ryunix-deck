@@ -126,17 +126,23 @@ pub enum DeviceControlKind {
     Sleep,
     NextProfile,
     PrevProfile,
+    NextPage,
+    PrevPage,
+    HomePage,
     SyncAll,
 }
 
 impl DeviceControlKind {
-    pub const ALL_PRESETS: [DeviceControlKind; 7] = [
+    pub const ALL_PRESETS: [DeviceControlKind; 10] = [
         DeviceControlKind::BrightnessUp,
         DeviceControlKind::BrightnessDown,
         DeviceControlKind::BrightnessSet(50),
         DeviceControlKind::Sleep,
         DeviceControlKind::NextProfile,
         DeviceControlKind::PrevProfile,
+        DeviceControlKind::NextPage,
+        DeviceControlKind::PrevPage,
+        DeviceControlKind::HomePage,
         DeviceControlKind::SyncAll,
     ];
 
@@ -148,6 +154,9 @@ impl DeviceControlKind {
             DeviceControlKind::Sleep => "Sleep Screen",
             DeviceControlKind::NextProfile => "Next Profile",
             DeviceControlKind::PrevProfile => "Previous Profile",
+            DeviceControlKind::NextPage => "Next Page",
+            DeviceControlKind::PrevPage => "Previous Page",
+            DeviceControlKind::HomePage => "Home Page",
             DeviceControlKind::SyncAll => "Sync Display",
         }
     }
@@ -333,6 +342,9 @@ pub fn default_streamdeck_icon_for_action(action: &Action) -> Option<IconId> {
             DeviceControlKind::BrightnessSet(_) => IconId::BrightnessUp,
             DeviceControlKind::Sleep => IconId::Sleep,
             DeviceControlKind::NextProfile | DeviceControlKind::PrevProfile => IconId::Layers,
+            DeviceControlKind::NextPage => IconId::Forward,
+            DeviceControlKind::PrevPage => IconId::Back,
+            DeviceControlKind::HomePage => IconId::Desktop,
             DeviceControlKind::SyncAll => IconId::Refresh,
         }),
         Action::MultiAction { .. } => Some(IconId::MultiAction),
@@ -421,10 +433,18 @@ impl Default for KeyConfig {
     }
 }
 
+pub const MAX_PAGES: usize = 3;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Profile {
     pub name: String,
+    /// Page 1 (Home page). Kept as `keys` for backwards compatibility with existing config.json files.
     pub keys: Vec<KeyConfig>,
+    /// Additional pages (Page 2, Page 3) up to `MAX_PAGES - 1`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_pages: Vec<Vec<KeyConfig>>,
+    #[serde(default)]
+    pub active_page: usize,
 }
 
 impl Profile {
@@ -432,12 +452,78 @@ impl Profile {
         Self {
             name: name.into(),
             keys: vec![KeyConfig::default(); KEY_COUNT],
+            extra_pages: Vec::new(),
+            active_page: 0,
         }
+    }
+
+    pub fn page_count(&self) -> usize {
+        1 + self.extra_pages.len()
+    }
+
+    pub fn active_page_index(&self) -> usize {
+        self.active_page.min(self.page_count().saturating_sub(1))
+    }
+
+    pub fn active_keys(&self) -> &[KeyConfig] {
+        match self.active_page_index() {
+            0 => &self.keys,
+            n => &self.extra_pages[n - 1],
+        }
+    }
+
+    pub fn active_keys_mut(&mut self) -> &mut [KeyConfig] {
+        match self.active_page_index() {
+            0 => &mut self.keys,
+            n => &mut self.extra_pages[n - 1],
+        }
+    }
+
+    pub fn all_pages_mut(&mut self) -> impl Iterator<Item = &mut Vec<KeyConfig>> {
+        std::iter::once(&mut self.keys).chain(self.extra_pages.iter_mut())
+    }
+
+    pub fn configured_button_count(&self) -> usize {
+        std::iter::once(&self.keys)
+            .chain(self.extra_pages.iter())
+            .flat_map(|page| page.iter().enumerate())
+            .filter(|(k, cfg)| {
+                !crate::protocol::is_lcd_only(*k) && !matches!(cfg.action, Action::None)
+            })
+            .count()
+    }
+
+    pub fn add_page(&mut self) -> Option<usize> {
+        if self.page_count() >= MAX_PAGES {
+            return None;
+        }
+        self.extra_pages.push(vec![KeyConfig::default(); KEY_COUNT]);
+        Some(self.page_count() - 1)
+    }
+
+    pub fn remove_page(&mut self, page: usize) -> bool {
+        // Page 0 (Home) can never be deleted.
+        if page == 0 || page >= self.page_count() {
+            return false;
+        }
+        self.extra_pages.remove(page - 1);
+        if self.active_page >= self.page_count() {
+            self.active_page = self.page_count() - 1;
+        }
+        true
     }
 
     pub fn normalize(&mut self) {
         self.keys.resize_with(KEY_COUNT, KeyConfig::default);
         self.keys.truncate(KEY_COUNT);
+        self.extra_pages.truncate(MAX_PAGES - 1);
+        for page in &mut self.extra_pages {
+            page.resize_with(KEY_COUNT, KeyConfig::default);
+            page.truncate(KEY_COUNT);
+        }
+        if self.active_page >= self.page_count() {
+            self.active_page = 0;
+        }
     }
 }
 
@@ -697,27 +783,59 @@ impl AppConfig {
 
     pub fn load() -> Self {
         let path = Self::path();
-        let Ok(raw) = fs::read_to_string(&path) else {
-            return Self::default();
+        let raw = match fs::read_to_string(&path) {
+            Ok(s) => s,
+            Err(_) => return Self::default(),
         };
-        let Ok(mut cfg) = serde_json::from_str::<AppConfig>(&raw) else {
-            return Self::default();
-        };
-        cfg.normalize();
-        cfg
+        match serde_json::from_str::<AppConfig>(&raw) {
+            Ok(mut cfg) => {
+                cfg.normalize();
+                cfg
+            }
+            Err(err) => {
+                // Preserve unreadable config instead of silently overwriting it with defaults.
+                let backup = path.with_extension("json.corrupt");
+                let _ = fs::copy(&path, &backup);
+                eprintln!(
+                    "ryunix-deck: failed to parse {} ({err}); backed up to {}",
+                    path.display(),
+                    backup.display()
+                );
+                Self::default()
+            }
+        }
     }
 
     pub fn save(&self) -> Result<(), String> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SAVE_SEQ: AtomicU64 = AtomicU64::new(0);
+
         let path = Self::path();
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("create config dir failed: {e}"))?;
         }
         let json = serde_json::to_string_pretty(self)
             .map_err(|e| format!("serialize config failed: {e}"))?;
-        let tmp = path.with_extension("json.tmp");
+        let seq = SAVE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        let tmp = path.with_extension(format!("json.{pid}.{seq}.tmp"));
         fs::write(&tmp, json).map_err(|e| format!("write temp config failed: {e}"))?;
-        fs::rename(&tmp, &path).map_err(|e| format!("commit config failed: {e}"))?;
-        Ok(())
+
+        let mut last_err = None;
+        for _ in 0..3 {
+            match fs::rename(&tmp, &path) {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    last_err = Some(e);
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                }
+            }
+        }
+        let _ = fs::remove_file(&tmp);
+        Err(format!(
+            "commit config failed: {}",
+            last_err.map_or_else(|| "unknown error".into(), |e| e.to_string())
+        ))
     }
 
     pub fn normalize(&mut self) {
@@ -798,5 +916,56 @@ mod tests {
             loaded.profiles[0].keys[2].activation_mode,
             PressActivationMode::TriplePress
         );
+    }
+
+    #[test]
+    fn profile_pages_cap_at_three_normalize_and_persist() {
+        let mut p = Profile::new("Work");
+        p.keys[0].label = "P1".into();
+        assert_eq!(p.page_count(), 1);
+        assert_eq!(p.active_page_index(), 0);
+
+        assert_eq!(p.add_page(), Some(1));
+        assert_eq!(p.add_page(), Some(2));
+        assert_eq!(p.add_page(), None);
+        assert_eq!(p.page_count(), MAX_PAGES);
+
+        p.active_page = 1;
+        p.active_keys_mut()[0].label = "P2".into();
+        p.active_page = 2;
+        p.active_keys_mut()[0].label = "P3".into();
+
+        // Overflow and out-of-range active_page are clamped by normalize.
+        p.extra_pages.push(vec![KeyConfig::default(); KEY_COUNT]);
+        p.active_page = 99;
+        p.normalize();
+        assert_eq!(p.page_count(), MAX_PAGES);
+        assert_eq!(p.active_page, 0);
+
+        // Home (page 0) can never be deleted, even when extra pages exist.
+        assert!(!p.remove_page(0));
+        assert_eq!(p.page_count(), MAX_PAGES);
+        assert_eq!(p.keys[0].label, "P1");
+
+        // Removing Page 2 (index 1) keeps Home and shifts Page 3 down to index 1.
+        assert!(p.remove_page(1));
+        assert_eq!(p.page_count(), 2);
+        assert_eq!(p.keys[0].label, "P1");
+        assert_eq!(p.extra_pages[0][0].label, "P3");
+        assert!(p.remove_page(1));
+        assert_eq!(p.page_count(), 1);
+        assert!(!p.remove_page(0));
+
+        // Page navigation actions round-trip via serde.
+        for kind in [
+            DeviceControlKind::NextPage,
+            DeviceControlKind::PrevPage,
+            DeviceControlKind::HomePage,
+        ] {
+            let act = Action::DeviceControl { kind };
+            let json = serde_json::to_string(&act).expect("serialize page action");
+            let parsed: Action = serde_json::from_str(&json).expect("deserialize page action");
+            assert_eq!(parsed, act);
+        }
     }
 }

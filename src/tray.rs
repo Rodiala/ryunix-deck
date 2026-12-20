@@ -28,6 +28,22 @@ pub fn current_thread_main_hwnd() -> isize {
     0
 }
 
+#[cfg(target_os = "windows")]
+pub fn prepare_hidden_startup(main_hwnd: isize) {
+    win::prepare_hidden_startup(main_hwnd);
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn prepare_hidden_startup(_main_hwnd: isize) {}
+
+#[cfg(target_os = "windows")]
+pub fn finish_hidden_startup(main_hwnd: isize) {
+    win::finish_hidden_startup(main_hwnd);
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn finish_hidden_startup(_main_hwnd: isize) {}
+
 impl TrayHandle {
     pub fn spawn(
         ctx: eframe::egui::Context,
@@ -185,6 +201,7 @@ pub fn set_autostart(_enabled: bool, _minimized: bool) -> Result<(), String> {
 mod win {
     use super::*;
     use std::cell::RefCell;
+    use std::sync::atomic::AtomicI32;
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
@@ -193,14 +210,80 @@ mod win {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, BringWindowToTop, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-        DestroyMenu, DestroyWindow, DispatchMessageW, EnumThreadWindows, GetCursorPos,
-        GetMessageW, GetWindowTextW, IDI_APPLICATION, IMAGE_ICON, IsIconic, IsWindowVisible,
-        LR_DEFAULTCOLOR, LoadIconW, LoadImageW, MF_SEPARATOR, MF_STRING, MSG, PostQuitMessage,
-        RegisterClassW, SW_RESTORE, SW_SHOW, SW_SHOWNA, SetForegroundWindow, ShowWindow,
+        DestroyMenu, DestroyWindow, DispatchMessageW, EnumThreadWindows, GWL_EXSTYLE, GetCursorPos,
+        GetMessageW, GetWindowLongW, GetWindowTextW, IDI_APPLICATION, IMAGE_ICON, IsIconic,
+        IsWindowVisible, LR_DEFAULTCOLOR, LWA_ALPHA, LoadIconW, LoadImageW, MF_SEPARATOR,
+        MF_STRING, MSG, PostQuitMessage, RegisterClassW, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNA,
+        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongW, SetWindowPos, ShowWindow,
         SwitchToThisWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TrackPopupMenu,
         TranslateMessage, WM_APP, WM_CLOSE, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
-        WM_RBUTTONUP, WNDCLASSW,
+        WM_RBUTTONUP, WNDCLASSW, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     };
+
+    static HIDDEN_STARTUP_ACTIVE: AtomicBool = AtomicBool::new(false);
+    static ORIG_EX_STYLE: AtomicI32 = AtomicI32::new(0);
+
+    // eframe 0.31 unconditionally calls window.set_visible(true) after rendering the first frame,
+    // ignoring ViewportBuilder::with_visible(false). Keep the HWND transparent, off the taskbar,
+    // and non-activating during that single frame until finish_hidden_startup hides it again.
+    pub fn prepare_hidden_startup(main_hwnd: isize) {
+        if main_hwnd == 0 {
+            return;
+        }
+        let hwnd = main_hwnd as HWND;
+        unsafe {
+            let orig = GetWindowLongW(hwnd, GWL_EXSTYLE);
+            ORIG_EX_STYLE.store(orig, Ordering::Release);
+            let stealth = (orig & !(WS_EX_APPWINDOW as i32))
+                | (WS_EX_LAYERED as i32)
+                | (WS_EX_TOOLWINDOW as i32)
+                | (WS_EX_NOACTIVATE as i32);
+            SetWindowLongW(hwnd, GWL_EXSTYLE, stealth);
+            SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA);
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            HIDDEN_STARTUP_ACTIVE.store(true, Ordering::Release);
+        }
+    }
+
+    fn clear_hidden_startup_styles(hwnd: HWND) {
+        if !HIDDEN_STARTUP_ACTIVE.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        let orig = ORIG_EX_STYLE.load(Ordering::Acquire);
+        unsafe {
+            SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+            SetWindowLongW(hwnd, GWL_EXSTYLE, orig);
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+
+    pub fn finish_hidden_startup(main_hwnd: isize) {
+        if main_hwnd == 0 {
+            return;
+        }
+        let hwnd = main_hwnd as HWND;
+        unsafe {
+            ShowWindow(hwnd, SW_HIDE);
+        }
+        clear_hidden_startup_styles(hwnd);
+    }
 
     const WM_TRAY: u32 = WM_APP + 42;
     const CMD_SHOW: usize = 1001;
@@ -250,6 +333,7 @@ mod win {
             return;
         }
         let hwnd = main_hwnd as HWND;
+        clear_hidden_startup_styles(hwnd);
         unsafe {
             if IsIconic(hwnd) != 0 {
                 ShowWindow(hwnd, SW_RESTORE);
