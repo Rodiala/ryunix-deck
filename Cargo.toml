@@ -1,6 +1,6 @@
 [package]
 name = "ryunix-deck"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Lightweight native Rust controller for Sades Ryunix XD100 (Mirabox HSV293S, 0x5548:0x6670)"
 

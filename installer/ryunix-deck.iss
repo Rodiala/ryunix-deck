@@ -1,10 +1,10 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1.0"
+  #define MyAppVersion "0.1.1"
 #endif
 
 #define MyAppName "Ryunix Deck"
-#define MyAppPublisher "rodoelinah"
-#define MyAppURL "https://github.com/rodoelinah/ryunix-deck"
+#define MyAppPublisher "Rodiala"
+#define MyAppURL "https://github.com/Rodiala/ryunix-deck"
 #define MyAppExeName "ryunix-deck.exe"
 
 [Setup]

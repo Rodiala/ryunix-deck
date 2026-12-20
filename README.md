@@ -31,7 +31,7 @@ Replaces the ~275 MB Qt/CEF vendor StreamDock utility with a single ~5.6 MB nati
 
 ## Download & Install
 
-1. Download **`RyunixDeck-Setup-0.1.0.exe`** (Windows installer) or portable **`ryunix-deck.exe`** from [Releases](https://github.com/rodoelinah/ryunix-deck/releases).
+1. Download **`RyunixDeck-Setup-0.1.1.exe`** (Windows installer) or portable **`ryunix-deck.exe`** from [Releases](https://github.com/Rodiala/ryunix-deck/releases).
 2. Run the installer (per-user install by default, no admin required, optional Desktop shortcut and minimized Windows startup).
 3. Plug in your Sades Ryunix XD100 and launch **Ryunix Deck**.
 
@@ -59,7 +59,7 @@ Binary output: `target\release\ryunix-deck.exe`
 & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" installer\ryunix-deck.iss
 ```
 
-Installer output: `target\installer\RyunixDeck-Setup-0.1.0.exe`
+Installer output: `target\installer\RyunixDeck-Setup-0.1.1.exe`
 
 ## Documentation
 

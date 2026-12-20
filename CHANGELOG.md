@@ -7,12 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-21
+
 ### Added
+- Multi-page profiles (up to 3 pages per profile) with `Next Page`, `Previous Page`, and `Home Page` device controls and toast notifications.
 - Application screenshots in `docs/screenshots/` (`deck.png`, `icons.png`, `wallpaper.png`, `profiles.png`, `settings.png`) and screenshot gallery in `README.md`.
 - `CHANGELOG.md` tracking releases and changes.
 
+### Changed
+- Updated publisher metadata and repository URLs from `rodoelinah` to `Rodiala`.
+- Replaced the small page pill delete icon with a 2-click **Delete Page** button outside the device bezel.
+
 ### Fixed
-- System tray double-click / single-click / **Open Ryunix Deck**, **Sync Display**, and **Quit** actions now work reliably when the window is hidden to the tray (`Visible(false)`) or started minimized.
+- Protected the Home page (page 0) from deletion.
+- Consolidated `cfg.icon_theme` as the single source of truth; fixed per-key theme dropdown overwriting the global theme, drag-and-drop shortcuts ignoring the active theme, and deferred saving when changing icon packs.
+- Made `config.json` saves atomic using unique temp files and backed up unparseable configs to `config.json.corrupt` instead of resetting silently.
+- System tray double-click / single-click / **Open Ryunix Deck**, **Sync Display**, and **Quit** actions now work reliably when the window is hidden to the tray (`Visible(false)`) or started minimized, with improved hidden startup to tray.
+- Auto-focused the search input in the Installed Apps picker.
 
 ## [0.1.0] - 2026-12-21
 
