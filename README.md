@@ -2,6 +2,12 @@
 
 Lightweight native Rust Windows controller for the **Sades Ryunix XD100** (Mirabox HSV293S, USB HID `0x5548:0x6670`).
 
+<p>
+  <a href="https://github.com/Rodiala/ryunix-deck/releases">
+    <img src="https://img.shields.io/github/downloads/Rodiala/ryunix-deck/total?style=for-the-badge&label=DOWNLOADS&labelColor=0d1117&color=58b847" alt="Total Downloads" />
+  </a>
+</p>
+
 Replaces the ~275 MB Qt/CEF vendor StreamDock utility with a single ~5.6 MB native binary (~50 MB RAM, <0.2% CPU).
 
 ## Screenshots
