@@ -112,7 +112,7 @@ impl SysMetric {
             SysMetric::Battery => [74, 222, 128],  // green
             SysMetric::Clock => [240, 244, 248],   // crisp white
             SysMetric::Uptime => [148, 163, 184],  // slate
-            SysMetric::ActiveTime => [52, 211, 153], // emerald
+            SysMetric::ActiveTime => [224, 179, 92], // warm gold (matches LiquidGauge fallback)
             SysMetric::LastActive => [167, 139, 250], // violet
         }
     }
@@ -726,5 +726,6 @@ mod tests {
 
         let zero_snap = SystemSnapshot::default();
         assert_eq!(zero_snap.format_metric(SysMetric::ActiveTime).0, 6.0);
+        assert_eq!(SysMetric::ActiveTime.default_accent(), [224, 179, 92]);
     }
 }

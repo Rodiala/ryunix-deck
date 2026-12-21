@@ -793,7 +793,7 @@ mod tests {
         };
         let cfg = KeyConfig {
             bg_color: [0, 0, 0],
-            fg_color: [52, 211, 153],
+            fg_color: [224, 179, 92],
             style: KeyStyle::LiquidGauge,
             action: Action::SystemMonitor {
                 metric: SysMetric::ActiveTime,
@@ -816,7 +816,10 @@ mod tests {
         // Bottom line band contains bright accent-colored meniscus pixels.
         let line_pixels = (84..89)
             .flat_map(|y| (20..76).map(move |x| (x, y)))
-            .filter(|&(x, y)| tile.get_pixel(x, y).0[1] > 150)
+            .filter(|&(x, y)| {
+                let p = tile.get_pixel(x, y).0;
+                p[0] > 180 && p[1] > 140
+            })
             .count();
         assert!(
             line_pixels > 50,
