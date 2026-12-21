@@ -286,9 +286,31 @@ mod win {
     }
 
     const WM_TRAY: u32 = WM_APP + 42;
+    const WM_POWERBROADCAST: u32 = 0x0218;
+    const PBT_APMSUSPEND: usize = 0x0004;
+    const PBT_APMRESUMESUSPEND: usize = 0x0007;
+    const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
+    const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
+    const WTS_SESSION_LOCK: usize = 0x0007;
+    const WTS_SESSION_UNLOCK: usize = 0x0008;
+    const NOTIFY_FOR_THIS_SESSION: u32 = 0;
     const CMD_SHOW: usize = 1001;
     const CMD_SYNC: usize = 1002;
     const CMD_QUIT: usize = 1003;
+
+    #[link(name = "wtsapi32")]
+    extern "system" {
+        fn WTSRegisterSessionNotification(hwnd: HWND, dwflags: u32) -> i32;
+        fn WTSUnRegisterSessionNotification(hwnd: HWND) -> i32;
+    }
+
+    fn emit_device_cmd(cmd: DeviceCommand) {
+        TRAY_STATE.with(|cell| {
+            if let Some(state) = cell.borrow().as_ref() {
+                let _ = state.device_tx.send(cmd);
+            }
+        });
+    }
 
     pub fn current_thread_main_hwnd() -> isize {
         unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> i32 {
@@ -422,6 +444,24 @@ mod win {
                 }
                 0
             }
+            WM_POWERBROADCAST => {
+                match wparam {
+                    PBT_APMSUSPEND => emit_device_cmd(DeviceCommand::SystemSuspended(true)),
+                    PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND => {
+                        emit_device_cmd(DeviceCommand::SystemSuspended(false))
+                    }
+                    _ => {}
+                }
+                1
+            }
+            WM_WTSSESSION_CHANGE => {
+                match wparam {
+                    WTS_SESSION_LOCK => emit_device_cmd(DeviceCommand::SessionLocked(true)),
+                    WTS_SESSION_UNLOCK => emit_device_cmd(DeviceCommand::SessionLocked(false)),
+                    _ => {}
+                }
+                0
+            }
             WM_CLOSE => {
                 unsafe {
                     DestroyWindow(hwnd);
@@ -430,6 +470,7 @@ mod win {
             }
             WM_DESTROY => {
                 unsafe {
+                    WTSUnRegisterSessionNotification(hwnd);
                     PostQuitMessage(0);
                 }
                 0
@@ -485,6 +526,10 @@ mod win {
         let _ = hwnd_tx.send(hwnd as isize);
         if hwnd.is_null() {
             return;
+        }
+
+        unsafe {
+            WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
         }
 
         let mut nid: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };

@@ -21,11 +21,83 @@ pub enum DeviceCommand {
     ClearKey(usize),
     Sleep,
     Wake,
+    SystemSuspended(bool),
+    SessionLocked(bool),
     SyncFromShared,
     BgSwitchProfile(String),
     BgDeviceControl(DeviceControlKind),
     Reconnect,
     Shutdown,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct PowerState {
+    system_suspended: bool,
+    session_locked: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PowerAction {
+    None,
+    BlankAndSleep,
+    BlankOnly,
+    WakeAndBlank,
+    WakeAndRestore,
+}
+
+impl PowerState {
+    fn is_blanked(&self) -> bool {
+        self.system_suspended || self.session_locked
+    }
+
+    fn set_system_suspended(&mut self, suspended: bool) -> PowerAction {
+        let was_blanked = self.is_blanked();
+        self.system_suspended = suspended;
+        if suspended {
+            PowerAction::BlankAndSleep
+        } else if self.is_blanked() {
+            PowerAction::WakeAndBlank
+        } else if was_blanked {
+            PowerAction::WakeAndRestore
+        } else {
+            PowerAction::None
+        }
+    }
+
+    fn set_session_locked(&mut self, locked: bool) -> PowerAction {
+        let was_blanked = self.is_blanked();
+        self.session_locked = locked;
+        if locked {
+            if self.system_suspended {
+                PowerAction::None
+            } else {
+                PowerAction::BlankOnly
+            }
+        } else if !self.is_blanked() && was_blanked {
+            PowerAction::WakeAndRestore
+        } else {
+            PowerAction::None
+        }
+    }
+}
+
+fn should_drop_while_blanked(cmd: &DeviceCommand, power_state: PowerState) -> bool {
+    if !power_state.is_blanked() {
+        return false;
+    }
+    matches!(
+        cmd,
+        DeviceCommand::SetBrightness(_)
+            | DeviceCommand::SetKeyImages(_)
+            | DeviceCommand::SetWallpaper(_)
+            | DeviceCommand::RestoreFactoryLogo
+            | DeviceCommand::ClearAll
+            | DeviceCommand::ClearKey(_)
+            | DeviceCommand::Wake
+            | DeviceCommand::SyncFromShared
+            | DeviceCommand::BgSwitchProfile(_)
+            | DeviceCommand::BgDeviceControl(_)
+    )
 }
 
 #[derive(Debug, Clone, Default)]
@@ -315,6 +387,32 @@ fn build_full_batch(cfg: &AppConfig, sysmon: &SysMonitor) -> Vec<(usize, Vec<u8>
     batch
 }
 
+fn build_blank_batch(cfg: &AppConfig) -> Vec<(usize, Vec<u8>)> {
+    let [r, g, b] = cfg.wallpaper_color;
+    let mut batch = Vec::with_capacity(KEY_COUNT);
+    for i in 0..KEY_COUNT {
+        let size = if protocol::is_lcd_only(i) {
+            cfg.second_screen_size_px
+        } else {
+            cfg.key_size_px
+        };
+        let solid = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            size,
+            size,
+            image::Rgba([r, g, b, 255]),
+        ));
+        if let Ok(jpg) = protocol::encode_key_jpeg(&solid, size, cfg.rotation_deg) {
+            batch.push((i, jpg));
+        }
+    }
+    batch
+}
+
+fn push_blank_wallpaper_color(dev: &ConnectedDevice, cfg: &AppConfig) -> Result<(), String> {
+    let batch = build_blank_batch(cfg);
+    push_images(dev, &batch)
+}
+
 fn push_full_cfg(dev: &ConnectedDevice, cfg: &AppConfig, sysmon: &SysMonitor) -> Result<(), String> {
     write_hid(
         &dev.hid,
@@ -494,6 +592,7 @@ fn worker_loop(
     };
 
     let mut device: Option<ConnectedDevice> = None;
+    let mut power_state = PowerState::default();
     let mut last_attempt = Instant::now() - Duration::from_secs(10);
     let mut last_keepalive = Instant::now();
     let mut read_buf = [0u8; REPORT_SIZE];
@@ -528,8 +627,17 @@ fn worker_loop(
                 Ok(dev) => {
                     let pv = dev.protocol_version;
                     let diag = dev.diag.clone();
-                    if window_hidden.load(Ordering::Relaxed) {
-                        if let Ok(cfg) = shared_cfg.lock().map(|c| c.clone()) {
+                    if let Ok(cfg) = shared_cfg.lock().map(|c| c.clone()) {
+                        if power_state.is_blanked() {
+                            let _ = push_blank_wallpaper_color(&dev, &cfg);
+                            if power_state.system_suspended {
+                                let _ = write_hid(
+                                    &dev.hid,
+                                    &protocol::cmd_sleep_han(),
+                                    "Sleep write failed",
+                                );
+                            }
+                        } else if window_hidden.load(Ordering::Relaxed) {
                             let _ = push_full_cfg(&dev, &cfg, &bg_sysmon);
                         }
                     }
@@ -568,8 +676,86 @@ fn worker_loop(
                     last_status_msg.clear();
                 }
                 Ok(cmd) => {
+                    // Always update power/lock state even when disconnected so reconnects respect it.
+                    let power_action = match cmd {
+                        DeviceCommand::SystemSuspended(s) => Some(power_state.set_system_suspended(s)),
+                        DeviceCommand::SessionLocked(l) => Some(power_state.set_session_locked(l)),
+                        _ => None,
+                    };
+                    if let Some(action) = power_action {
+                        if let Some(dev) = device.as_ref() {
+                            let res = match action {
+                                PowerAction::None => Ok(()),
+                                PowerAction::BlankAndSleep => {
+                                    let r = if let Ok(cfg) = shared_cfg.lock().map(|c| c.clone()) {
+                                        push_blank_wallpaper_color(dev, &cfg)
+                                    } else {
+                                        Ok(())
+                                    };
+                                    let _ = write_hid(
+                                        &dev.hid,
+                                        &protocol::cmd_sleep_han(),
+                                        "Sleep write failed",
+                                    );
+                                    r
+                                }
+                                PowerAction::BlankOnly => {
+                                    if let Ok(cfg) = shared_cfg.lock().map(|c| c.clone()) {
+                                        push_blank_wallpaper_color(dev, &cfg)
+                                    } else {
+                                        Ok(())
+                                    }
+                                }
+                                PowerAction::WakeAndBlank => {
+                                    let _ = write_hid(
+                                        &dev.hid,
+                                        &protocol::cmd_init_dis(),
+                                        "Wake write failed",
+                                    );
+                                    if let Ok(cfg) = shared_cfg.lock().map(|c| c.clone()) {
+                                        push_blank_wallpaper_color(dev, &cfg)
+                                    } else {
+                                        Ok(())
+                                    }
+                                }
+                                PowerAction::WakeAndRestore => {
+                                    let _ = write_hid(
+                                        &dev.hid,
+                                        &protocol::cmd_init_dis(),
+                                        "Wake write failed",
+                                    );
+                                    last_bg_metric_text.clear();
+                                    if let Ok(cfg) = shared_cfg.lock().map(|c| c.clone()) {
+                                        let r = push_full_cfg(dev, &cfg, &bg_sysmon);
+                                        if r.is_ok() {
+                                            last_keepalive = Instant::now();
+                                        }
+                                        r
+                                    } else {
+                                        Ok(())
+                                    }
+                                }
+                            };
+                            if let Err(e) = res {
+                                let _ = evt_tx.send(DeviceEvent::Error(e.clone()));
+                                disconnect_needed = Some(e);
+                            }
+                        }
+                        continue;
+                    }
                     if let Some(dev) = device.as_ref() {
+                        if should_drop_while_blanked(&cmd, power_state) {
+                            if matches!(cmd, DeviceCommand::SetWallpaper(_)) {
+                                let _ = evt_tx.send(DeviceEvent::WallpaperDone(Err(
+                                    "Display is blanked (sleep/lock)".into(),
+                                )));
+                            }
+                            continue;
+                        }
                         let res = match cmd {
+                            DeviceCommand::SystemSuspended(_) | DeviceCommand::SessionLocked(_) => {
+                                unreachable!("handled above")
+                            }
                             DeviceCommand::SetBrightness(pct) => write_hid(
                                 &dev.hid,
                                 &protocol::cmd_brightness(pct),
@@ -709,8 +895,9 @@ fn worker_loop(
         }
 
         if let Some(dev) = device.as_ref() {
-            // While hidden in system tray, keep live SystemMonitor gauges fresh directly.
-            if window_hidden.load(Ordering::Relaxed)
+            // While hidden in system tray (and not sleeping/locked), keep live SystemMonitor gauges fresh directly.
+            if !power_state.is_blanked()
+                && window_hidden.load(Ordering::Relaxed)
                 && bg_sysmon.maybe_poll(Duration::from_secs(1))
                 && last_bg_metric_sync.elapsed() >= Duration::from_millis(1500)
             {
@@ -742,7 +929,7 @@ fn worker_loop(
                 }
             }
 
-            if last_keepalive.elapsed() >= Duration::from_secs(30) {
+            if !power_state.is_blanked() && last_keepalive.elapsed() >= Duration::from_secs(30) {
                 last_keepalive = Instant::now();
                 if let Err(msg) = write_hid(
                     &dev.hid,
@@ -760,6 +947,11 @@ fn worker_loop(
 
             match dev.hid.read_timeout(&mut read_buf, 80) {
                 Ok(n) if n > 0 => {
+                    if power_state.is_blanked() {
+                        // Never fire actions or forward presses while PC is sleeping or locked
+                        // so a physical button press cannot wake the PC or screen via SendInput.
+                        continue;
+                    }
                     if let Some(logical) =
                         protocol::parse_input_report(&read_buf[..n], dev.protocol_version)
                     {
@@ -828,5 +1020,96 @@ fn worker_loop(
         } else {
             thread::sleep(Duration::from_millis(80));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn power_state_sleep_resume_while_locked_stays_blank_until_unlock() {
+        let mut ps = PowerState::default();
+        assert!(!ps.is_blanked());
+
+        assert_eq!(ps.set_system_suspended(true), PowerAction::BlankAndSleep);
+        assert!(ps.is_blanked());
+
+        // Windows often locks the session during sleep.
+        assert_eq!(ps.set_session_locked(true), PowerAction::None);
+        assert!(ps.is_blanked());
+
+        // Waking to the lock screen must keep buttons blank.
+        assert_eq!(ps.set_system_suspended(false), PowerAction::WakeAndBlank);
+        assert!(ps.is_blanked());
+
+        // Unlocking finally restores the deck.
+        assert_eq!(ps.set_session_locked(false), PowerAction::WakeAndRestore);
+        assert!(!ps.is_blanked());
+    }
+
+    #[test]
+    fn power_state_lock_then_unlock_without_sleep() {
+        let mut ps = PowerState::default();
+        assert_eq!(ps.set_session_locked(true), PowerAction::BlankOnly);
+        assert!(ps.is_blanked());
+        assert_eq!(ps.set_session_locked(true), PowerAction::BlankOnly);
+        assert_eq!(ps.set_session_locked(false), PowerAction::WakeAndRestore);
+        assert!(!ps.is_blanked());
+        assert_eq!(ps.set_session_locked(false), PowerAction::None);
+    }
+
+    #[test]
+    fn build_blank_batch_encodes_all_slots_with_wallpaper_color() {
+        let mut cfg = AppConfig::default();
+        cfg.wallpaper_color = [18, 52, 86];
+        let batch = build_blank_batch(&cfg);
+        assert_eq!(batch.len(), KEY_COUNT);
+        for (idx, jpeg) in &batch {
+            assert!(*idx < KEY_COUNT);
+            assert!(jpeg.starts_with(&[0xFF, 0xD8]));
+        }
+    }
+
+    #[test]
+    fn commands_writing_display_are_dropped_while_blanked() {
+        let cmds = [
+            DeviceCommand::SetBrightness(80),
+            DeviceCommand::SetKeyImages(vec![(0, vec![0xFF, 0xD8])]),
+            DeviceCommand::SetWallpaper(vec![0; 3]),
+            DeviceCommand::RestoreFactoryLogo,
+            DeviceCommand::ClearAll,
+            DeviceCommand::ClearKey(0),
+            DeviceCommand::Wake,
+            DeviceCommand::SyncFromShared,
+            DeviceCommand::BgSwitchProfile("Default".into()),
+            DeviceCommand::BgDeviceControl(DeviceControlKind::BrightnessUp),
+        ];
+
+        let active = PowerState::default();
+        let locked = PowerState {
+            system_suspended: false,
+            session_locked: true,
+        };
+        let suspended = PowerState {
+            system_suspended: true,
+            session_locked: false,
+        };
+        let both = PowerState {
+            system_suspended: true,
+            session_locked: true,
+        };
+
+        for cmd in &cmds {
+            assert!(!should_drop_while_blanked(cmd, active));
+            assert!(should_drop_while_blanked(cmd, locked));
+            assert!(should_drop_while_blanked(cmd, suspended));
+            assert!(should_drop_while_blanked(cmd, both));
+        }
+
+        // Sleep and lifecycle commands remain permitted while blanked.
+        assert!(!should_drop_while_blanked(&DeviceCommand::Sleep, locked));
+        assert!(!should_drop_while_blanked(&DeviceCommand::Reconnect, locked));
+        assert!(!should_drop_while_blanked(&DeviceCommand::Shutdown, suspended));
     }
 }
