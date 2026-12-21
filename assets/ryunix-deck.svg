@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>Ryunix Deck — App Icon</title>
+  <!-- Full-bleed rounded tile matching ImageGlass #222B31 slate aesthetic (rx=52) -->
+  <rect x="0" y="0" width="256" height="256" rx="52" fill="#222B31"/>
+
+  <!-- Subtle grounded offset layer (flat depth, zero blurry filters) -->
+  <g transform="translate(0,5)" fill="#151B1F" opacity="0.55">
+    <rect x="44" y="66" width="50" height="54" rx="12"/>
+    <rect x="108" y="66" width="50" height="54" rx="12"/>
+    <rect x="44" y="134" width="50" height="54" rx="12"/>
+    <rect x="108" y="134" width="50" height="54" rx="12"/>
+    <rect x="172" y="66" width="40" height="122" rx="12"/>
+  </g>
+
+  <!-- Secondary inactive keycaps (clean muted slate-white, restrained monochrome) -->
+  <rect x="44" y="66" width="50" height="54" rx="12" fill="#7D909C"/>
+  <rect x="44" y="134" width="50" height="54" rx="12" fill="#7D909C"/>
+  <rect x="108" y="134" width="50" height="54" rx="12" fill="#7D909C"/>
+
+  <!-- Active white keycap with crisp play/launch cutout -->
+  <path fill="#FFFFFF" fill-rule="evenodd" d="
+    M120 66 H146 A12 12 0 0 1 158 78 V108 A12 12 0 0 1 146 120 H120 A12 12 0 0 1 108 108 V78 A12 12 0 0 1 120 66 Z
+    M125 80 A2.5 2.5 0 0 1 129 78 L146 90.5 A3 3 0 0 1 146 95.5 L129 108 A2.5 2.5 0 0 1 125 106 Z
+  "/>
+
+  <!-- Side LCD window strip (crisp white, XD100 signature silhouette) -->
+  <rect x="172" y="66" width="40" height="122" rx="12" fill="#FFFFFF"/>
+</svg>

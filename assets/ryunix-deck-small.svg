@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>Ryunix Deck — App Icon (Small Size)</title>
+  <!-- Tuned high-clarity cut for 16-24 px tray/taskbar matching ImageGlass #222B31 style -->
+  <rect x="0" y="0" width="256" height="256" rx="52" fill="#222B31"/>
+
+  <!-- Secondary inactive keycaps (slightly brighter for tiny-size separation) -->
+  <rect x="34" y="54" width="56" height="64" rx="13" fill="#8B9EAA"/>
+  <rect x="34" y="136" width="56" height="64" rx="13" fill="#8B9EAA"/>
+  <rect x="104" y="136" width="56" height="64" rx="13" fill="#8B9EAA"/>
+
+  <!-- Active white keycap with oversized launch triangle -->
+  <path fill="#FFFFFF" fill-rule="evenodd" d="
+    M117 54 H147 A13 13 0 0 1 160 67 V105 A13 13 0 0 1 147 118 H117 A13 13 0 0 1 104 105 V67 A13 13 0 0 1 117 54 Z
+    M121 69 L149 86 L121 103 Z
+  "/>
+
+  <!-- Side LCD window strip (solid crisp white) -->
+  <rect x="176" y="54" width="46" height="146" rx="13" fill="#FFFFFF"/>
+</svg>

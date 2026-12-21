@@ -211,12 +211,13 @@ mod win {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, BringWindowToTop, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
         DestroyMenu, DestroyWindow, DispatchMessageW, EnumThreadWindows, GWL_EXSTYLE, GetCursorPos,
-        GetMessageW, GetWindowLongW, GetWindowTextW, IDI_APPLICATION, IMAGE_ICON, IsIconic,
-        IsWindowVisible, LR_DEFAULTCOLOR, LWA_ALPHA, LoadIconW, LoadImageW, MF_SEPARATOR,
-        MF_STRING, MSG, PostQuitMessage, RegisterClassW, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNA,
-        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongW, SetWindowPos, ShowWindow,
-        SwitchToThisWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TrackPopupMenu,
+        GetMessageW, GetSystemMetrics, GetWindowLongW, GetWindowTextW, IDI_APPLICATION, IMAGE_ICON,
+        IsIconic, IsWindowVisible, LR_DEFAULTCOLOR, LWA_ALPHA, LoadIconW, LoadImageW, MF_SEPARATOR,
+        MF_STRING, MSG, PostQuitMessage, RegisterClassW, SM_CXSMICON, SM_CYSMICON, SW_HIDE,
+        SW_RESTORE, SW_SHOW, SW_SHOWNA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_NOZORDER, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongW,
+        SetWindowPos, ShowWindow, SwitchToThisWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+        TPM_RETURNCMD, TrackPopupMenu,
         TranslateMessage, WM_APP, WM_CLOSE, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
         WM_RBUTTONUP, WNDCLASSW, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     };
@@ -540,7 +541,9 @@ mod win {
         nid.uCallbackMessage = WM_TRAY;
         let app_icon = unsafe {
             let hinst = GetModuleHandleW(std::ptr::null());
-            let loaded = LoadImageW(hinst, 1 as *const u16, IMAGE_ICON, 32, 32, LR_DEFAULTCOLOR);
+            let cx = GetSystemMetrics(SM_CXSMICON).max(16);
+            let cy = GetSystemMetrics(SM_CYSMICON).max(16);
+            let loaded = LoadImageW(hinst, 1 as *const u16, IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR);
             if !loaded.is_null() {
                 loaded
             } else {

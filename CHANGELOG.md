@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-22
+
+### Changed
+- Redesigned the app icon (`assets/ryunix-deck.svg`, `assets/ryunix-deck-small.svg`, `assets/ryunix-deck-256.png`, and 8-size `assets/ryunix-deck.ico`) in a clean full-bleed dark slate (`#222B31`) stream deck style with a dedicated 16–24 px tray cut.
+
+### Fixed
+- Loaded the system tray icon at `SM_CXSMICON` × `SM_CYSMICON` instead of hardcoded `32×32` so Windows uses the tuned small-size `.ico` frame directly.
+
 ## [0.1.2] - 2026-12-22
 
 ### Added
