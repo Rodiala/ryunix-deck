@@ -574,14 +574,15 @@ impl RyunixApp {
         k.fg_color = fg;
         k.show_border = false;
         if let Some(png) = extracted_icon {
+            k.style = KeyStyle::Standard;
+            k.theme = KeyTheme::MinimalDark;
+            k.bg_color = [0, 0, 0];
+            k.fg_color = [244, 246, 250];
+            k.show_border = false;
             k.icon_path = Some(png.to_string_lossy().to_string());
             k.icon_id = None;
             k.icon_fit = IconFit::Contain;
-            k.label = if style == KeyStyle::Framed {
-                display_label.to_uppercase()
-            } else {
-                String::new()
-            };
+            k.label = String::new();
         } else {
             k.icon_path = None;
             k.icon_id = Some(fallback_icon);
@@ -887,14 +888,15 @@ impl RyunixApp {
         k.fg_color = fg;
         k.show_border = false;
         if let Some(png) = extracted_icon {
+            k.style = KeyStyle::Standard;
+            k.theme = KeyTheme::MinimalDark;
+            k.bg_color = [0, 0, 0];
+            k.fg_color = [244, 246, 250];
+            k.show_border = false;
             k.icon_path = Some(png.to_string_lossy().to_string());
             k.icon_id = None;
             k.icon_fit = IconFit::Contain;
-            k.label = if style == KeyStyle::Framed {
-                display_name.clone()
-            } else {
-                String::new()
-            };
+            k.label = String::new();
         } else if matches!(style, KeyStyle::LiquidGauge | KeyStyle::RingGauge) {
             k.icon_id = None;
             k.icon_path = None;
@@ -1064,14 +1066,15 @@ impl RyunixApp {
             k.fg_color = fg;
             k.show_border = false;
             if let Ok(png) = icon_res {
+                k.style = KeyStyle::Standard;
+                k.theme = KeyTheme::MinimalDark;
+                k.bg_color = [0, 0, 0];
+                k.fg_color = [244, 246, 250];
+                k.show_border = false;
                 k.icon_path = Some(png.to_string_lossy().to_string());
                 k.icon_id = None;
                 k.icon_fit = IconFit::Contain;
-                if k.style == KeyStyle::Framed {
-                    k.label = app_icon::short_app_label(&path_str);
-                } else {
-                    k.label.clear();
-                }
+                k.label.clear();
                 self.last_event_text = format!(
                     "Created shortcut + extracted icon for {} on Key {}",
                     app_icon::short_app_label(&path_str),
@@ -2210,7 +2213,28 @@ impl RyunixApp {
                 ui.add_space(8.0);
 
                 let q = self.action_search.trim().to_ascii_lowercase();
+                const FAVORITE_ACTION_NAMES: &[&str] = &[
+                    // Open App
+                    "Open App",
+                    // Audio & Media
+                    "Play / Pause",
+                    "Volume Up",
+                    "Volume Down",
+                    "Mute Toggle",
+                    "Next Track",
+                    "Previous Track",
+                    // System
+                    "Task Manager",
+                    "Screenshot",
+                    "Lock PC",
+                    "Sleep PC",
+                    "Show Desktop",
+                    "File Explorer",
+                    "Terminal",
+                    "Clipboard History",
+                ];
                 let categories = [
+                    "Favorite",
                     "System Monitor",
                     "Audio & Media",
                     "System",
@@ -2222,17 +2246,33 @@ impl RyunixApp {
 
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     for cat in categories {
-                        let matches: Vec<(usize, &ActionCatalogItem)> = items
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, it)| {
-                                it.category == cat
-                                    && (q.is_empty()
+                        let matches: Vec<(usize, &ActionCatalogItem)> = if cat == "Favorite" {
+                            FAVORITE_ACTION_NAMES
+                                .iter()
+                                .filter_map(|fav_name| {
+                                    items.iter().enumerate().find(|(_, it)| it.name == *fav_name)
+                                })
+                                .filter(|(_, it)| {
+                                    q.is_empty()
                                         || it.name.to_ascii_lowercase().contains(&q)
                                         || it.category.to_ascii_lowercase().contains(&q)
-                                        || it.hint.to_ascii_lowercase().contains(&q))
-                            })
-                            .collect();
+                                        || "favorite".contains(&q)
+                                        || it.hint.to_ascii_lowercase().contains(&q)
+                                })
+                                .collect()
+                        } else {
+                            items
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, it)| {
+                                    it.category == cat
+                                        && (q.is_empty()
+                                            || it.name.to_ascii_lowercase().contains(&q)
+                                            || it.category.to_ascii_lowercase().contains(&q)
+                                            || it.hint.to_ascii_lowercase().contains(&q))
+                                })
+                                .collect()
+                        };
                         if matches.is_empty() {
                             continue;
                         }
@@ -3888,13 +3928,15 @@ fn render_action_inspector(
             if extract_now && !path.trim().is_empty() {
                 match app_icon::extract_app_icon_png(path) {
                     Ok(png) => {
+                        key.style = KeyStyle::Standard;
+                        key.theme = KeyTheme::MinimalDark;
+                        key.bg_color = [0, 0, 0];
+                        key.fg_color = [244, 246, 250];
+                        key.show_border = false;
                         key.icon_path = Some(png.to_string_lossy().to_string());
                         key.icon_id = None;
                         key.icon_fit = IconFit::Contain;
-                        key.bg_color = [0, 0, 0];
-                        if key.style == KeyStyle::Framed && key.label.trim().is_empty() {
-                            key.label = app_icon::short_app_label(path);
-                        }
+                        key.label.clear();
                         status_msg = Some(format!(
                             "Extracted app icon for {}",
                             app_icon::short_app_label(path)
