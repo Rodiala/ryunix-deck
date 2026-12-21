@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-22
+
+### Added
+- Added a **Favorite** section at the top of the right **Actions** sidebar grouping the most-used Open App, Audio & Media, and System shortcuts.
+
+### Changed
+- Defaulted **Open App** shortcuts with extracted application icons to outline-free `MinimalDark` (`#000000`, `Standard`, no border, empty label).
+
 ## [0.1.3] - 2026-12-22
 
 ### Changed
