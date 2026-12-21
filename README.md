@@ -11,7 +11,9 @@ Lightweight native Rust Windows controller for the **Sades Ryunix XD100** (Mirab
   </a>
 </p>
 
-Replaces the ~275 MB Qt/CEF vendor StreamDock utility with a single ~5.6 MB native binary (~50 MB RAM, <0.2% CPU).
+![Ryunix Deck vs. Stream Dock](docs/comparison-vs-vendor.png)
+
+Replaces the **653.83 MB** Stream Dock `v3.10.190.0402` installed folder (**732.20 MB** incl. `.pdb`; **609.85 MB** WS / **362.41 MB** Private across 12 processes, **0.32%** CPU on 16-core Win10 VM 200) with a single **5.60 MB** native binary (**41.07 MB** WS / **119.61 MB** Private live on host PC).
 
 ## Screenshots
 
