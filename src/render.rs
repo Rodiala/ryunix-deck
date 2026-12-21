@@ -311,35 +311,37 @@ fn draw_liquid_gauge(
         accent
     };
 
-    // Draw liquid fill clipped cleanly to rounded inner square.
-    for y in 0..h {
-        let fy = y as f32 + 0.5;
-        if fy < fill_top - 1.5 {
-            continue;
-        }
-        for x in 0..w {
-            let fx = x as f32 + 0.5;
-            let d = sd_rounded_rect(
-                fx - size * 0.5,
-                fy - size * 0.5,
-                size * 0.5 - pad,
-                size * 0.5 - pad,
-                inner_r,
-            );
-            if d >= 0.8 {
+    // Draw liquid fill clipped cleanly to rounded inner square when pct > 0.
+    if frac > 0.0 {
+        for y in 0..h {
+            let fy = y as f32 + 0.5;
+            if fy < fill_top - 1.5 {
                 continue;
             }
-            let edge_cov = (0.8 - d).clamp(0.0, 1.0);
-            let px = canvas.get_pixel_mut(x, y);
-            let dist_from_line = (fy - fill_top).abs();
-            if dist_from_line < (size * 0.020).max(1.2) {
-                // Bright horizontal meniscus level line across the tile.
-                blend_pixel(px, col, edge_cov * 0.96);
-            } else if fy > fill_top {
-                // Translucent liquid body slightly brightening near the bottom.
-                let depth = ((fy - fill_top) / size).clamp(0.0, 1.0);
-                let alpha = (0.28 + depth * 0.10) * edge_cov;
-                blend_pixel(px, col, alpha);
+            for x in 0..w {
+                let fx = x as f32 + 0.5;
+                let d = sd_rounded_rect(
+                    fx - size * 0.5,
+                    fy - size * 0.5,
+                    size * 0.5 - pad,
+                    size * 0.5 - pad,
+                    inner_r,
+                );
+                if d >= 0.8 {
+                    continue;
+                }
+                let edge_cov = (0.8 - d).clamp(0.0, 1.0);
+                let px = canvas.get_pixel_mut(x, y);
+                let dist_from_line = (fy - fill_top).abs();
+                if dist_from_line < (size * 0.020).max(1.2) {
+                    // Bright horizontal meniscus level line across the tile.
+                    blend_pixel(px, col, edge_cov * 0.96);
+                } else if fy > fill_top {
+                    // Translucent liquid body slightly brightening near the bottom.
+                    let depth = ((fy - fill_top) / size).clamp(0.0, 1.0);
+                    let alpha = (0.28 + depth * 0.10) * edge_cov;
+                    blend_pixel(px, col, alpha);
+                }
             }
         }
     }
@@ -781,5 +783,34 @@ mod tests {
             decoded.pixels().all(|p| p.0[0] == 0 && p.0[1] == 0 && p.0[2] == 0),
             "encoded blank JPEG must decode to pure black #000000"
         );
+    }
+
+    #[test]
+    fn active_time_liquid_gauge_has_no_fill_or_meniscus() {
+        let snap = SystemSnapshot {
+            active_secs: 4 * 3600,
+            ..SystemSnapshot::default()
+        };
+        let cfg = KeyConfig {
+            bg_color: [0, 0, 0],
+            fg_color: [52, 211, 153],
+            style: KeyStyle::LiquidGauge,
+            action: Action::SystemMonitor {
+                metric: SysMetric::ActiveTime,
+            },
+            ..KeyConfig::default()
+        };
+        let tile = render_key_tile_live(&cfg, 96, Some(&snap)).to_rgba8();
+
+        // Lower interior band below text and inside bezel rim must stay pure bg_color.
+        for y in 76..89 {
+            for x in 14..82 {
+                assert_eq!(
+                    tile.get_pixel(x, y).0,
+                    [0, 0, 0, 255],
+                    "unexpected fill/meniscus pixel at ({x}, {y})"
+                );
+            }
+        }
     }
 }

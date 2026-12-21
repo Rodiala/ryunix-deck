@@ -182,14 +182,7 @@ impl SystemSnapshot {
             },
             SysMetric::Clock => (100.0, self.clock_hhmm.clone(), "TIME"),
             SysMetric::Uptime => (100.0, self.uptime_text.clone(), "UPTIME"),
-            SysMetric::ActiveTime => {
-                let pct = if self.active_secs == 0 {
-                    0.0
-                } else {
-                    ((self.active_secs as f32 / ACTIVE_GOAL_SECS) * 100.0).clamp(6.0, 100.0)
-                };
-                (pct, format_duration_compact(self.active_secs), "ACTIVE")
-            }
+            SysMetric::ActiveTime => (0.0, format_duration_compact(self.active_secs), "ACTIVE"),
             SysMetric::LastActive => {
                 let pct = if self.last_active_secs == 0 {
                     0.0
@@ -718,5 +711,17 @@ mod tests {
         // Constant-size JSON payload (no unbounded growth).
         let json = serde_json::to_string(&tr.state).expect("serialize active state");
         assert!(json.len() < 160, "state json too large: {}", json.len());
+    }
+
+    #[test]
+    fn active_time_metric_reports_zero_percent_for_no_fill() {
+        let snap = SystemSnapshot {
+            active_secs: 4 * 3600,
+            ..SystemSnapshot::default()
+        };
+        let (pct, text, hdr) = snap.format_metric(SysMetric::ActiveTime);
+        assert_eq!(pct, 0.0);
+        assert_eq!(text, "4h00m");
+        assert_eq!(hdr, "ACTIVE");
     }
 }
