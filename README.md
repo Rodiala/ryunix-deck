@@ -2,7 +2,10 @@
 
 Lightweight native Rust Windows controller for the **Sades Ryunix XD100** (Mirabox HSV293S, USB HID `0x5548:0x6670`).
 
-<p>
+<p align="center">
+  <a href="https://github.com/Rodiala/ryunix-deck/releases/latest">
+    <img src="https://img.shields.io/github/v/release/Rodiala/ryunix-deck?style=for-the-badge&label=RELEASE&labelColor=0d1117&color=3b82c4" alt="Latest Release" />
+  </a>
   <a href="https://github.com/Rodiala/ryunix-deck/releases">
     <img src="https://img.shields.io/github/downloads/Rodiala/ryunix-deck/total?style=for-the-badge&label=DOWNLOADS&labelColor=0d1117&color=58b847" alt="Total Downloads" />
   </a>
