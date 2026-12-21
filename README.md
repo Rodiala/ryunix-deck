@@ -13,7 +13,7 @@ Native Rust Windows controller for the **Sades Ryunix XD100** (Mirabox HSV293S, 
 
 ![Ryunix Deck vs. Stream Dock](docs/comparison-vs-vendor.png)
 
-Replaces **Stream Dock `v3.10.190.0402`** (**653.83 MB** excl. `.pdb` / **732.20 MB** incl. `.pdb`; **609.85 MB** WS / **362.41 MB** Private across 12 processes on Win10 VM 200) with a single **5.60 MB** binary (**41.07 MB** WS / **119.61 MB** Private live on host PC).
+Replaces **Stream Dock `v3.10.190.0402`** (**653.83 MB** excl. `.pdb` / **732.20 MB** incl. `.pdb`; **609.85 MB** WS / **362.41 MB** Private across 12 processes on a Win10 LTSC VM) with a single **5.60 MB** binary (**41.07 MB** WS / **119.61 MB** Private live on host PC).
 
 ## Download
 
