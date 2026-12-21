@@ -786,7 +786,7 @@ mod tests {
     }
 
     #[test]
-    fn active_time_liquid_gauge_has_no_fill_or_meniscus() {
+    fn active_time_liquid_gauge_draws_bottom_line_only() {
         let snap = SystemSnapshot {
             active_secs: 4 * 3600,
             ..SystemSnapshot::default()
@@ -802,15 +802,25 @@ mod tests {
         };
         let tile = render_key_tile_live(&cfg, 96, Some(&snap)).to_rgba8();
 
-        // Lower interior band below text and inside bezel rim must stay pure bg_color.
-        for y in 76..89 {
+        // Area above the fixed 6% bottom line stays pure bg_color (no rising fill).
+        for y in 70..83 {
             for x in 14..82 {
                 assert_eq!(
                     tile.get_pixel(x, y).0,
                     [0, 0, 0, 255],
-                    "unexpected fill/meniscus pixel at ({x}, {y})"
+                    "unexpected fill pixel above bottom line at ({x}, {y})"
                 );
             }
         }
+
+        // Bottom line band contains bright accent-colored meniscus pixels.
+        let line_pixels = (84..89)
+            .flat_map(|y| (20..76).map(move |x| (x, y)))
+            .filter(|&(x, y)| tile.get_pixel(x, y).0[1] > 150)
+            .count();
+        assert!(
+            line_pixels > 50,
+            "expected visible bottom accent line, got {line_pixels} lit pixels"
+        );
     }
 }

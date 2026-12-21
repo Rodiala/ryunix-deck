@@ -182,7 +182,7 @@ impl SystemSnapshot {
             },
             SysMetric::Clock => (100.0, self.clock_hhmm.clone(), "TIME"),
             SysMetric::Uptime => (100.0, self.uptime_text.clone(), "UPTIME"),
-            SysMetric::ActiveTime => (0.0, format_duration_compact(self.active_secs), "ACTIVE"),
+            SysMetric::ActiveTime => (6.0, format_duration_compact(self.active_secs), "ACTIVE"),
             SysMetric::LastActive => {
                 let pct = if self.last_active_secs == 0 {
                     0.0
@@ -714,14 +714,17 @@ mod tests {
     }
 
     #[test]
-    fn active_time_metric_reports_zero_percent_for_no_fill() {
+    fn active_time_metric_uses_fixed_bottom_line_percent() {
         let snap = SystemSnapshot {
             active_secs: 4 * 3600,
             ..SystemSnapshot::default()
         };
         let (pct, text, hdr) = snap.format_metric(SysMetric::ActiveTime);
-        assert_eq!(pct, 0.0);
+        assert_eq!(pct, 6.0);
         assert_eq!(text, "4h00m");
         assert_eq!(hdr, "ACTIVE");
+
+        let zero_snap = SystemSnapshot::default();
+        assert_eq!(zero_snap.format_metric(SysMetric::ActiveTime).0, 6.0);
     }
 }
