@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-22
+
+### Added
+- Blank the deck display on Windows sleep/lock and ignore display writes while asleep/locked.
+
+### Changed
+- Changed the default accent color for **Active Time** to warm gold (`[224, 179, 92]`).
+
+### Fixed
+- Kept a fixed 6% bottom accent line on the **Active Time** `LiquidGauge` tile instead of a rising fill level.
+
 ## [0.1.1] - 2026-12-21
 
 ### Added

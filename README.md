@@ -17,7 +17,7 @@ Replaces **Stream Dock `v3.10.190.0402`** (**653.83 MB** excl. `.pdb` / **732.20
 
 ## Download
 
-1. Grab **`RyunixDeck-Setup-0.1.1.exe`** or portable **`ryunix-deck.exe`** from [Releases](https://github.com/Rodiala/ryunix-deck/releases).
+1. Grab **`RyunixDeck-Setup-0.1.2.exe`** or portable **`ryunix-deck.exe`** from [Releases](https://github.com/Rodiala/ryunix-deck/releases).
 2. Install (per-user, no admin required) and launch with your XD100 connected.
 
 Config and icon cache live in `%APPDATA%\ryunix-deck`.
