@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-23
+
+### Added
+- Added **Line** and **Logo** shortcut icon packs with icon pack selector and per-icon background toggle.
+- Added **Copy Layout** action to copy all keys from the current page to another selected page.
+- Added **Outline: On / Off** toggle in the Home header applying across all pages in the active profile.
+
+### Changed
+- Improved **Next Page / Prev Page / Home** switching responsiveness and speed (faster UI repaint and HID read timeout, shorter image push delays, skipped redundant brightness writes).
+
+### Fixed
+- Fixed adding shortcuts on pages other than Home.
+- Fixed inconsistent Next/Prev Page switching.
+- Cleared and put the XD100 screen to sleep cleanly on app shutdown/quit.
+- Redesigned `volume_up`, `volume_down`, `mute`, and `audio_switch` icons for clarity.
+
 ## [0.1.4] - 2026-12-22
 
 ### Added
