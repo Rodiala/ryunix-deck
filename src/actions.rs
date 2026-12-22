@@ -1797,7 +1797,7 @@ mod tests {
         assert_eq!(parsed, act);
 
         let (devices, default_id) = list_audio_outputs().expect("list_audio_outputs");
-        assert!(!devices.is_empty(), "expected at least one active audio output");
+        // Headless CI runners may have no active audio outputs attached.
         if let Some(def) = &default_id {
             assert!(
                 devices.iter().any(|(id, _)| id == def),
