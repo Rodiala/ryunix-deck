@@ -1,10 +1,37 @@
 use ab_glyph::{Font, FontArc, PxScale, ScaleFont};
 use image::{DynamicImage, Rgba, RgbaImage, imageops::FilterType};
-use std::sync::LazyLock;
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::SystemTime;
 
 use crate::config::{Action, IconFit, KeyConfig, KeyStyle, KeyTheme};
 use crate::icons;
 use crate::sysmon::SystemSnapshot;
+
+static CUSTOM_ICON_CACHE: LazyLock<
+    Mutex<HashMap<String, (Option<SystemTime>, u64, Arc<DynamicImage>)>>,
+> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn load_custom_icon_cached(path: &str) -> Option<Arc<DynamicImage>> {
+    let meta = std::fs::metadata(path).ok()?;
+    let mtime = meta.modified().ok();
+    let len = meta.len();
+    if let Ok(cache) = CUSTOM_ICON_CACHE.lock() {
+        if let Some((cached_mtime, cached_len, img)) = cache.get(path) {
+            if *cached_mtime == mtime && *cached_len == len {
+                return Some(Arc::clone(img));
+            }
+        }
+    }
+    let img = Arc::new(image::open(path).ok()?);
+    if let Ok(mut cache) = CUSTOM_ICON_CACHE.lock() {
+        if cache.len() >= 128 && !cache.contains_key(path) {
+            cache.clear();
+        }
+        cache.insert(path.to_string(), (mtime, len, Arc::clone(&img)));
+    }
+    Some(img)
+}
 
 static SYSTEM_FONT: LazyLock<Option<FontArc>> = LazyLock::new(|| {
     let candidates = [
@@ -40,19 +67,42 @@ pub fn render_key_tile_live(
     size: u32,
     snapshot: Option<&SystemSnapshot>,
 ) -> DynamicImage {
-    let mut canvas = RgbaImage::from_pixel(
-        size,
-        size,
-        Rgba([cfg.bg_color[0], cfg.bg_color[1], cfg.bg_color[2], 255]),
-    );
+    let show_bg = icons::show_icon_bg();
+    let base_bg = if show_bg {
+        Rgba([cfg.bg_color[0], cfg.bg_color[1], cfg.bg_color[2], 255])
+    } else {
+        Rgba([0, 0, 0, 255])
+    };
+    let mut canvas = RgbaImage::from_pixel(size, size, base_bg);
 
-    // Paint procedural theme backgrounds when applicable.
-    match cfg.theme {
-        KeyTheme::Memphis => draw_memphis_bg(&mut canvas, cfg.fg_color),
-        KeyTheme::Vaporwave => draw_vaporwave_bg(&mut canvas),
-        KeyTheme::WindowsStyle => draw_windows_style_bg(&mut canvas),
-        KeyTheme::WindowsUltra => draw_windows_ultra_bg(&mut canvas, cfg.fg_color),
-        KeyTheme::MinimalDark | KeyTheme::VibrantBrand | KeyTheme::SoftTint | KeyTheme::NeonFrame => {}
+    // Paint procedural theme backgrounds when icon backgrounds are enabled.
+    if show_bg {
+        match cfg.theme {
+            KeyTheme::Memphis => draw_memphis_bg(&mut canvas, cfg.fg_color, cfg.show_border),
+            KeyTheme::Vaporwave => draw_vaporwave_bg(&mut canvas, cfg.show_border),
+            KeyTheme::WindowsStyle => draw_windows_style_bg(&mut canvas, cfg.show_border),
+            KeyTheme::WindowsUltra => draw_windows_ultra_bg(&mut canvas, cfg.fg_color, cfg.show_border),
+            KeyTheme::MinimalDark | KeyTheme::VibrantBrand | KeyTheme::SoftTint | KeyTheme::NeonFrame => {}
+        }
+    } else if cfg.show_border {
+        let outline_col = match cfg.theme {
+            KeyTheme::Memphis => [45u8, 212, 191],
+            KeyTheme::Vaporwave => [255u8, 72, 186],
+            KeyTheme::WindowsStyle => [92u8, 118, 152],
+            KeyTheme::WindowsUltra => {
+                if cfg.fg_color[0] > 40 || cfg.fg_color[1] > 40 || cfg.fg_color[2] > 40 {
+                    cfg.fg_color
+                } else {
+                    [66u8, 165, 245]
+                }
+            }
+            _ => [
+                cfg.bg_color[0].saturating_add(56),
+                cfg.bg_color[1].saturating_add(56),
+                cfg.bg_color[2].saturating_add(56),
+            ],
+        };
+        draw_rounded_frame_stroke(&mut canvas, 2.0, (size as f32) * 0.14, 1.3, outline_col, 0.85);
     }
 
     match cfg.style {
@@ -96,7 +146,7 @@ pub fn render_key_tile_live(
 
     if has_custom_img {
         if let Some(path) = cfg.icon_path.as_deref() {
-            if let Ok(icon) = image::open(path) {
+            if let Some(icon) = load_custom_icon_cached(path) {
                 let (rgba, ox, oy) = match cfg.icon_fit {
                     IconFit::Cover => {
                         let fitted = icon.resize_to_fill(size, size, FilterType::Lanczos3);
@@ -135,7 +185,16 @@ pub fn render_key_tile_live(
         icons::draw_icon_to_rgba(&mut canvas, icon, cfg.fg_color, (size as f32) * 0.5, cy, half);
     }
 
-    if cfg.show_border {
+    if show_bg
+        && cfg.show_border
+        && !matches!(
+            cfg.theme,
+            KeyTheme::Memphis
+                | KeyTheme::Vaporwave
+                | KeyTheme::WindowsStyle
+                | KeyTheme::WindowsUltra
+        )
+    {
         draw_rounded_frame_stroke(
             &mut canvas,
             2.0,
@@ -254,7 +313,7 @@ fn draw_framed_key(canvas: &mut RgbaImage, cfg: &KeyConfig) {
 
     if has_custom_img {
         if let Some(path) = cfg.icon_path.as_deref() {
-            if let Ok(icon) = image::open(path) {
+            if let Some(icon) = load_custom_icon_cached(path) {
                 let max_s = (size * if has_label { 0.48 } else { 0.58 }) as u32;
                 let resized = icon.resize(max_s.max(8), max_s.max(8), FilterType::Lanczos3);
                 let rgba = resized.to_rgba8();
@@ -455,7 +514,7 @@ fn draw_ring_gauge(
 }
 
 /// Original procedural Memphis design background (bold retro geometric accents).
-fn draw_memphis_bg(canvas: &mut RgbaImage, accent: [u8; 3]) {
+fn draw_memphis_bg(canvas: &mut RgbaImage, accent: [u8; 3], show_border: bool) {
     let w = canvas.width();
     let h = canvas.height();
     let s = w as f32;
@@ -498,11 +557,13 @@ fn draw_memphis_bg(canvas: &mut RgbaImage, accent: [u8; 3]) {
             canvas.put_pixel(x, y, px);
         }
     }
-    draw_rounded_frame_stroke(canvas, 2.0, s * 0.14, 1.5, teal, 0.65);
+    if show_border {
+        draw_rounded_frame_stroke(canvas, 2.0, s * 0.14, 1.5, teal, 0.65);
+    }
 }
 
 /// Original procedural Vaporwave synthwave gradient + glowing horizon perspective grid.
-fn draw_vaporwave_bg(canvas: &mut RgbaImage) {
+fn draw_vaporwave_bg(canvas: &mut RgbaImage, show_border: bool) {
     let w = canvas.width();
     let h = canvas.height();
     let s = w as f32;
@@ -547,11 +608,13 @@ fn draw_vaporwave_bg(canvas: &mut RgbaImage) {
             canvas.put_pixel(x, y, px);
         }
     }
-    draw_rounded_frame_stroke(canvas, 2.0, s * 0.14, 1.5, pink, 0.80);
+    if show_border {
+        draw_rounded_frame_stroke(canvas, 2.0, s * 0.14, 1.5, pink, 0.80);
+    }
 }
 
 /// Original clean Windows 11 Fluent dark frosted card.
-fn draw_windows_style_bg(canvas: &mut RgbaImage) {
+fn draw_windows_style_bg(canvas: &mut RgbaImage, show_border: bool) {
     let w = canvas.width();
     let h = canvas.height();
     let s = w as f32;
@@ -566,11 +629,13 @@ fn draw_windows_style_bg(canvas: &mut RgbaImage) {
             canvas.put_pixel(x, y, Rgba([r, g, b, 255]));
         }
     }
-    draw_rounded_frame_stroke(canvas, 1.5, s * 0.14, 1.2, [92, 118, 152], 0.55);
+    if show_border {
+        draw_rounded_frame_stroke(canvas, 1.5, s * 0.14, 1.2, [92, 118, 152], 0.55);
+    }
 }
 
 /// Original elevated Windows Ultra layered glass bevel card.
-fn draw_windows_ultra_bg(canvas: &mut RgbaImage, accent: [u8; 3]) {
+fn draw_windows_ultra_bg(canvas: &mut RgbaImage, accent: [u8; 3], show_border: bool) {
     let w = canvas.width();
     let h = canvas.height();
     let s = w as f32;
@@ -601,8 +666,10 @@ fn draw_windows_ultra_bg(canvas: &mut RgbaImage, accent: [u8; 3]) {
             canvas.put_pixel(x, y, px);
         }
     }
-    draw_rounded_frame_stroke(canvas, 2.5, s * 0.15, 2.2, glow, 0.30);
-    draw_rounded_frame_stroke(canvas, 3.0, s * 0.15, 1.1, glow, 0.85);
+    if show_border {
+        draw_rounded_frame_stroke(canvas, 2.5, s * 0.15, 2.2, glow, 0.30);
+        draw_rounded_frame_stroke(canvas, 3.0, s * 0.15, 1.1, glow, 0.85);
+    }
 }
 
 fn draw_rounded_frame_stroke(

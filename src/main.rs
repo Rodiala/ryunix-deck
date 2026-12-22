@@ -24,7 +24,8 @@ use eframe::egui::{
 
 use actions::{ActionOutcome, PressDecision, PressInputTracker};
 use config::{
-    Action, AppConfig, DeviceControlKind, IconFit, KeyConfig, KeyStyle, KeyTheme, MediaKind,
+    Action, AppConfig, DeviceControlKind, IconFit, IconPack, KeyConfig, KeyStyle, KeyTheme,
+    MediaKind,
     MouseKind, MultiStep, PressActivationMode, Profile,
 };
 use device::{DeviceCommand, DeviceDiagnostics, DeviceEvent, DeviceHandle};
@@ -170,6 +171,10 @@ fn action_catalog() -> Vec<ActionCatalogItem> {
         ActionCatalogItem::new("Audio & Media", "Stop Media", IconId::Stop, "", |_| {
             Action::MediaKey { kind: MediaKind::Stop }
         }),
+        ActionCatalogItem::new("Audio & Media", "Audio Output Switch", IconId::AudioSwitch, "AUDIO", |_| {
+            Action::SwitchAudioOutput
+        })
+        .with_hint("Cycle to the next active Windows audio output device"),
         // System & Shortcuts
         ActionCatalogItem::new("System", "Open App", IconId::Folder, "", |_| {
             Action::OpenApp { path: String::new(), args: String::new() }
@@ -465,13 +470,19 @@ struct RyunixApp {
 impl RyunixApp {
     fn new(ctx: egui::Context, start_minimized: bool) -> Self {
         let mut cfg = AppConfig::load();
+        icons::set_active_icon_pack(cfg.icon_pack);
+        icons::set_show_icon_bg(cfg.show_icon_bg);
         #[cfg(target_os = "windows")]
         {
             cfg.start_with_windows = tray::is_autostart_enabled();
         }
         let shared_cfg = Arc::new(Mutex::new(cfg.clone()));
         let window_hidden = Arc::new(AtomicBool::new(start_minimized));
-        let device = DeviceHandle::spawn(Arc::clone(&shared_cfg), Arc::clone(&window_hidden));
+        let device = DeviceHandle::spawn(
+            Arc::clone(&shared_cfg),
+            Arc::clone(&window_hidden),
+            ctx.clone(),
+        );
         let main_hwnd = tray::current_thread_main_hwnd();
         if start_minimized {
             tray::prepare_hidden_startup(main_hwnd);
@@ -1194,7 +1205,7 @@ impl RyunixApp {
         }
     }
 
-    fn sync_all_keys(&mut self) {
+    fn send_all_key_images(&mut self) {
         let rot = self.cfg.rotation_deg;
         let mut batch = Vec::with_capacity(KEY_COUNT);
         let snap = self.sysmon.snapshot();
@@ -1209,9 +1220,13 @@ impl RyunixApp {
             }
             self.dirty_preview[i] = true;
         }
+        self.device.send(DeviceCommand::SetKeyImages(batch));
+    }
+
+    fn sync_all_keys(&mut self) {
         self.device
             .send(DeviceCommand::SetBrightness(self.cfg.brightness));
-        self.device.send(DeviceCommand::SetKeyImages(batch));
+        self.send_all_key_images();
     }
 
     fn sync_single_key(&mut self, idx: usize) {
@@ -1301,7 +1316,7 @@ impl RyunixApp {
             self.dirty_preview = [true; KEY_COUNT];
             self.save_config();
             if self.connected {
-                self.sync_all_keys();
+                self.send_all_key_images();
             }
             self.last_event_text = format!("Switched to profile '{}'", self.cfg.active().name);
         }
@@ -1477,10 +1492,14 @@ impl RyunixApp {
             self.press_tracker.reset_all();
             self.last_metric_text.clear();
             self.dirty_preview = [true; KEY_COUNT];
-            self.save_config();
-            if self.connected {
-                self.sync_all_keys();
+            if let Ok(mut shared) = self.shared_cfg.lock() {
+                *shared = self.cfg.clone();
             }
+            if self.connected {
+                self.send_all_key_images();
+            }
+            // Defer disk write until after queuing USB images (same frame via update()).
+            self.config_dirty = true;
             let suffix = if page == 0 { " (Home)" } else { "" };
             self.last_event_text = format!(
                 "Switched to Page {} / {}{}",
@@ -1515,6 +1534,52 @@ impl RyunixApp {
             self.switch_page_by_index(next);
             self.last_event_text = format!("Deleted Page {}", cur + 1);
         }
+    }
+
+    fn page_display_name(page: usize) -> String {
+        if page == 0 {
+            "Home".to_string()
+        } else {
+            format!("Page {}", page + 1)
+        }
+    }
+
+    fn copy_page_layout_to(&mut self, from_page: usize, to_page: usize) {
+        if !self.cfg.active_mut().copy_page_layout(from_page, to_page) {
+            return;
+        }
+        let src_name = Self::page_display_name(from_page);
+        let dst_name = Self::page_display_name(to_page);
+        self.save_config();
+        if self.cfg.active().active_page_index() == to_page {
+            self.dirty_preview = [true; KEY_COUNT];
+            if self.connected {
+                self.send_all_key_images();
+            }
+        }
+        self.last_event_text = format!("Copied layout: {src_name} → {dst_name}");
+        self.show_toast(
+            "Layout Copied",
+            format!("Copied all buttons from {src_name} to {dst_name}."),
+        );
+    }
+
+    fn copy_page_layout_to_new_page(&mut self, from_page: usize) {
+        let Some(new_idx) = self.cfg.active_mut().add_page() else {
+            self.last_event_text = format!("Maximum of {} pages per profile reached", config::MAX_PAGES);
+            return;
+        };
+        if !self.cfg.active_mut().copy_page_layout(from_page, new_idx) {
+            return;
+        }
+        let src_name = Self::page_display_name(from_page);
+        let dst_name = Self::page_display_name(new_idx);
+        self.switch_page_by_index(new_idx);
+        self.last_event_text = format!("Copied layout: {src_name} → {dst_name}");
+        self.show_toast(
+            "Layout Copied",
+            format!("Created {dst_name} with all buttons from {src_name}."),
+        );
     }
 
     fn switch_profile_by_name(&mut self, name: &str) {
@@ -1870,71 +1935,312 @@ impl RyunixApp {
                     ui.add_space(2.0);
                 }
 
-                ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                    ui.add_space(2.0);
+                // Pure top-down footer pinning: avoids bottom_up/top_down nesting overlap in egui.
+                let footer_h_id = egui::Id::new("sidebar_footer_height");
+                let last_footer_h =
+                    ctx.data_mut(|d| d.get_temp::<f32>(footer_h_id).unwrap_or(186.0));
+                let spacer = (ui.available_height() - last_footer_h).max(16.0);
+                ui.add_space(spacer);
+                let footer_top = ui.cursor().min.y;
 
-                    egui::Frame::new()
-                        .fill(BG_PANEL)
-                        .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
-                        .corner_radius(CornerRadius::same(8))
-                        .inner_margin(Margin::same(9))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            let (dot_color, title) = if self.connected {
-                                (SUCCESS, "Connected")
-                            } else if self.diagnostics.found {
-                                (ERROR, "Write Blocked")
-                            } else {
-                                (WARNING, "Offline")
-                            };
-                            ui.horizontal(|ui| {
-                                let (dot_r, _) =
-                                    ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-                                ui.painter().circle_filled(dot_r.center(), 3.6, dot_color);
-                                ui.label(
-                                    RichText::new(title).size(12.0).strong().color(TEXT_PRIMARY),
-                                );
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if ui
-                                        .small_button("Retry")
-                                        .on_hover_text("Reconnect to XD100")
-                                        .clicked()
-                                    {
-                                        self.device.send(DeviceCommand::Reconnect);
-                                    }
-                                });
-                            });
-                            ui.add_space(3.0);
-                            let sub = if self.connected {
-                                format!("pv{} · 15+3 slots", self.diagnostics.protocol_version)
-                            } else if self.diagnostics.found {
-                                "USB endpoint stalled".into()
-                            } else {
-                                "Waiting for USB…".into()
-                            };
-                            ui.label(RichText::new(sub).size(10.5).color(TEXT_MUTED));
-                        });
-
-                    ui.add_space(10.0);
-
-                    let mut br = self.cfg.brightness;
-                    let slider = egui::Slider::new(&mut br, 0..=100).show_value(false);
-                    if ui.add_sized([ui.available_width(), 18.0], slider).changed() {
-                        self.cfg.brightness = br;
-                        self.config_dirty = true;
-                        self.device.send(DeviceCommand::SetBrightness(br));
-                    }
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Brightness").size(11.0).color(TEXT_SECONDARY));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(
-                                RichText::new(format!("{}%", self.cfg.brightness))
-                                    .size(11.0)
-                                    .color(TEXT_MUTED),
-                            );
-                        });
+                // 1. Brightness
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Brightness").size(11.0).color(TEXT_SECONDARY));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!("{}%", self.cfg.brightness))
+                                .size(11.0)
+                                .color(TEXT_MUTED),
+                        );
                     });
                 });
+                ui.add_space(3.0);
+                let mut br = self.cfg.brightness;
+                let slider = egui::Slider::new(&mut br, 0..=100).show_value(false);
+                if ui.add_sized([ui.available_width(), 18.0], slider).changed() {
+                    self.cfg.brightness = br;
+                    self.config_dirty = true;
+                    self.device.send(DeviceCommand::SetBrightness(br));
+                }
+
+                ui.add_space(10.0);
+
+                // 2. Connection status card
+                egui::Frame::new()
+                    .fill(BG_PANEL)
+                    .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(9))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        let (dot_color, title) = if self.connected {
+                            (SUCCESS, "Connected")
+                        } else if self.diagnostics.found {
+                            (ERROR, "Write Blocked")
+                        } else {
+                            (WARNING, "Offline")
+                        };
+                        ui.horizontal(|ui| {
+                            let (dot_r, _) =
+                                ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                            ui.painter().circle_filled(dot_r.center(), 3.6, dot_color);
+                            ui.label(
+                                RichText::new(title).size(12.0).strong().color(TEXT_PRIMARY),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui
+                                    .small_button("Retry")
+                                    .on_hover_text("Reconnect to XD100")
+                                    .clicked()
+                                {
+                                    self.device.send(DeviceCommand::Reconnect);
+                                }
+                            });
+                        });
+                        ui.add_space(3.0);
+                        let sub = if self.connected {
+                            "XD100 · 15 keys + 3 LCD"
+                        } else if self.diagnostics.found {
+                            "USB access blocked"
+                        } else {
+                            "Connect XD100 via USB"
+                        };
+                        ui.label(RichText::new(sub).size(10.5).color(TEXT_MUTED));
+                    });
+
+                ui.add_space(8.0);
+
+                // 3. Icon Pack drop-up card
+                let popup_id = egui::Id::new("sidebar_icon_pack_dropup");
+                let mut dropup_open =
+                    ctx.data_mut(|d| d.get_temp::<bool>(popup_id).unwrap_or(false));
+                let mut trigger_rect = Rect::NOTHING;
+
+                egui::Frame::new()
+                    .fill(BG_PANEL)
+                    .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(9))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Icon Pack")
+                                    .size(10.5)
+                                    .color(TEXT_MUTED),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.label(
+                                    RichText::new("Keys & UI")
+                                        .size(9.5)
+                                        .color(TEXT_MUTED),
+                                );
+                            });
+                        });
+                        ui.add_space(5.0);
+                        let (rect, resp) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), 28.0),
+                            Sense::click(),
+                        );
+                        trigger_rect = rect;
+                        let bg = if dropup_open || resp.hovered() {
+                            BG_CONTROL
+                        } else {
+                            Color32::from_rgb(20, 23, 29)
+                        };
+                        let border = if dropup_open {
+                            Color32::from_rgb(66, 114, 198)
+                        } else {
+                            BORDER_HAIRLINE
+                        };
+                        ui.painter().rect(
+                            rect,
+                            6.0,
+                            bg,
+                            Stroke::new(1.0_f32, border),
+                            egui::StrokeKind::Inside,
+                        );
+                        let pack_label = if self.cfg.show_icon_bg {
+                            self.cfg.icon_pack.label().to_string()
+                        } else {
+                            format!("{} · No BG", self.cfg.icon_pack.label())
+                        };
+                        ui.painter().text(
+                            Pos2::new(rect.min.x + 10.0, rect.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            pack_label,
+                            FontId::proportional(12.0),
+                            TEXT_PRIMARY,
+                        );
+                        let cx = rect.max.x - 13.0;
+                        let cy = rect.center().y;
+                        let dir = if dropup_open { 1.0_f32 } else { -1.0_f32 };
+                        ui.painter().add(egui::Shape::line(
+                            vec![
+                                Pos2::new(cx - 4.0, cy - dir * 1.8),
+                                Pos2::new(cx, cy + dir * 2.2),
+                                Pos2::new(cx + 4.0, cy - dir * 1.8),
+                            ],
+                            Stroke::new(1.4_f32, TEXT_SECONDARY),
+                        ));
+                        if resp.clicked() {
+                            dropup_open = !dropup_open;
+                        }
+                    });
+
+                let footer_bottom = ui.cursor().min.y;
+                let measured_h = (footer_bottom - footer_top).max(120.0);
+                ctx.data_mut(|d| d.insert_temp(footer_h_id, measured_h));
+
+                if dropup_open {
+                    let area_resp = egui::Area::new(popup_id.with("menu"))
+                        .order(egui::Order::Foreground)
+                        .pivot(egui::Align2::LEFT_BOTTOM)
+                        .fixed_pos(Pos2::new(trigger_rect.min.x, trigger_rect.min.y - 6.0))
+                        .show(ctx, |ui| {
+                            egui::Frame::new()
+                                .fill(Color32::from_rgb(24, 28, 35))
+                                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(56, 66, 82)))
+                                .corner_radius(CornerRadius::same(8))
+                                .inner_margin(Margin::same(5))
+                                .show(ui, |ui| {
+                                    ui.set_width(trigger_rect.width().max(150.0));
+                                    for pack in IconPack::ALL {
+                                        let active = self.cfg.icon_pack == pack;
+                                        let (row_r, row_resp) = ui.allocate_exact_size(
+                                            Vec2::new(ui.available_width(), 40.0),
+                                            Sense::click(),
+                                        );
+                                        let r_bg = if active {
+                                            ACCENT_SOFT
+                                        } else if row_resp.hovered() {
+                                            BG_CONTROL
+                                        } else {
+                                            Color32::TRANSPARENT
+                                        };
+                                        if r_bg != Color32::TRANSPARENT {
+                                            ui.painter().rect_filled(row_r, 6.0, r_bg);
+                                        }
+                                        ui.painter().text(
+                                            Pos2::new(row_r.min.x + 10.0, row_r.min.y + 13.0),
+                                            egui::Align2::LEFT_CENTER,
+                                            pack.label(),
+                                            FontId::proportional(12.0),
+                                            if active || row_resp.hovered() {
+                                                TEXT_PRIMARY
+                                            } else {
+                                                TEXT_SECONDARY
+                                            },
+                                        );
+                                        ui.painter().text(
+                                            Pos2::new(row_r.min.x + 10.0, row_r.min.y + 28.0),
+                                            egui::Align2::LEFT_CENTER,
+                                            pack.description(),
+                                            FontId::proportional(10.0),
+                                            TEXT_MUTED,
+                                        );
+                                        if active {
+                                            ui.painter().circle_filled(
+                                                Pos2::new(row_r.max.x - 12.0, row_r.center().y),
+                                                3.2,
+                                                ACCENT,
+                                            );
+                                        }
+                                        if row_resp.clicked() {
+                                            if !active {
+                                                self.cfg.icon_pack = pack;
+                                                icons::set_active_icon_pack(pack);
+                                                self.icon_textures.clear();
+                                                self.theme_icon_textures.clear();
+                                                self.dirty_preview = [true; KEY_COUNT];
+                                                self.config_dirty = true;
+                                                if self.connected {
+                                                    self.sync_all_keys();
+                                                }
+                                                self.last_event_text =
+                                                    format!("Icon pack: {}", pack.label());
+                                            }
+                                            dropup_open = false;
+                                        }
+                                    }
+                                    ui.add_space(4.0);
+                                    let sep_r = ui.allocate_exact_size(
+                                        Vec2::new(ui.available_width(), 1.0),
+                                        Sense::hover(),
+                                    ).0;
+                                    ui.painter().rect_filled(sep_r, 0.0, BORDER_HAIRLINE);
+                                    ui.add_space(4.0);
+                                    let (bg_row_r, bg_row_resp) = ui.allocate_exact_size(
+                                        Vec2::new(ui.available_width(), 38.0),
+                                        Sense::click(),
+                                    );
+                                    if bg_row_resp.hovered() {
+                                        ui.painter().rect_filled(bg_row_r, 6.0, BG_CONTROL);
+                                    }
+                                    ui.painter().text(
+                                        Pos2::new(bg_row_r.min.x + 10.0, bg_row_r.min.y + 13.0),
+                                        egui::Align2::LEFT_CENTER,
+                                        "Icon Background",
+                                        FontId::proportional(11.5),
+                                        TEXT_PRIMARY,
+                                    );
+                                    ui.painter().text(
+                                        Pos2::new(bg_row_r.min.x + 10.0, bg_row_r.min.y + 27.0),
+                                        egui::Align2::LEFT_CENTER,
+                                        if self.cfg.show_icon_bg {
+                                            "Show tile color & theme"
+                                        } else {
+                                            "Pure black background"
+                                        },
+                                        FontId::proportional(9.5),
+                                        TEXT_MUTED,
+                                    );
+                                    let pill_r = Rect::from_center_size(
+                                        Pos2::new(bg_row_r.max.x - 20.0, bg_row_r.center().y),
+                                        Vec2::new(28.0, 15.0),
+                                    );
+                                    let pill_bg = if self.cfg.show_icon_bg {
+                                        ACCENT
+                                    } else {
+                                        Color32::from_rgb(56, 63, 74)
+                                    };
+                                    ui.painter().rect_filled(pill_r, 8.0, pill_bg);
+                                    let knob_x = if self.cfg.show_icon_bg {
+                                        pill_r.max.x - 7.5
+                                    } else {
+                                        pill_r.min.x + 7.5
+                                    };
+                                    ui.painter().circle_filled(
+                                        Pos2::new(knob_x, pill_r.center().y),
+                                        5.5,
+                                        Color32::WHITE,
+                                    );
+                                    if bg_row_resp.clicked() {
+                                        self.cfg.show_icon_bg = !self.cfg.show_icon_bg;
+                                        icons::set_show_icon_bg(self.cfg.show_icon_bg);
+                                        self.icon_textures.clear();
+                                        self.theme_icon_textures.clear();
+                                        self.dirty_preview = [true; KEY_COUNT];
+                                        self.config_dirty = true;
+                                        if self.connected {
+                                            self.sync_all_keys();
+                                        }
+                                        self.last_event_text = format!(
+                                            "Icon background: {}",
+                                            if self.cfg.show_icon_bg { "On" } else { "Off" }
+                                        );
+                                    }
+                                });
+                        });
+                    let ptr_pos = ctx.input(|i| i.pointer.interact_pos().unwrap_or(Pos2::ZERO));
+                    let clicked_outside = ctx.input(|i| i.pointer.any_pressed())
+                        && !area_resp.response.rect.contains(ptr_pos)
+                        && !trigger_rect.contains(ptr_pos);
+                    if clicked_outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        dropup_open = false;
+                    }
+                }
+                ctx.data_mut(|d| d.insert_temp(popup_id, dropup_open));
             });
     }
 
@@ -2006,6 +2312,46 @@ impl RyunixApp {
                                 {
                                     let th = self.cfg.icon_theme;
                                     self.apply_theme_to_deck(th);
+                                }
+                                let p = self.cfg.active();
+                                let any_outline = std::iter::once(&p.keys)
+                                    .chain(p.extra_pages.iter())
+                                    .flat_map(|page| page.iter())
+                                    .any(|k| k.show_border);
+                                let outline_label = if any_outline {
+                                    "Outline: On"
+                                } else {
+                                    "Outline: Off"
+                                };
+                                let outline_btn = egui::Button::new(
+                                    RichText::new(outline_label).size(12.0).color(if any_outline {
+                                        ACCENT
+                                    } else {
+                                        TEXT_SECONDARY
+                                    }),
+                                );
+                                if ui
+                                    .add(outline_btn)
+                                    .on_hover_text(
+                                        "Toggle outer border/outline on all keys across all pages in the active profile",
+                                    )
+                                    .clicked()
+                                {
+                                    let next = !any_outline;
+                                    for page in self.cfg.active_mut().all_pages_mut() {
+                                        for k in page.iter_mut() {
+                                            k.show_border = next;
+                                        }
+                                    }
+                                    self.dirty_preview = [true; KEY_COUNT];
+                                    self.config_dirty = true;
+                                    if self.connected {
+                                        self.sync_all_keys();
+                                    }
+                                    self.last_event_text = format!(
+                                        "Outlines: {}",
+                                        if next { "On" } else { "Off" }
+                                    );
                                 }
                                 if ui
                                     .add_enabled(self.connected, egui::Button::new("Clear"))
@@ -2217,6 +2563,7 @@ impl RyunixApp {
                     // Open App
                     "Open App",
                     // Audio & Media
+                    "Audio Output Switch",
                     "Play / Pause",
                     "Volume Up",
                     "Volume Down",
@@ -2584,7 +2931,10 @@ impl RyunixApp {
                                 ui.label(RichText::new("Icon").size(12.0).color(TEXT_SECONDARY));
                                 changed |= ui.color_edit_button_srgb(&mut key.fg_color).changed();
                                 ui.add_space(6.0);
-                                changed |= ui.checkbox(&mut key.show_border, "Rim").changed();
+                                changed |= ui
+                                    .checkbox(&mut key.show_border, "Outline")
+                                    .on_hover_text("Toggle outer border/outline on this key")
+                                    .changed();
                             });
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {
@@ -2677,6 +3027,8 @@ impl RyunixApp {
         let active_page = self.cfg.active().active_page_index();
         let mut request_confirm_delete = false;
         let mut perform_delete_page = false;
+        let mut copy_layout_target: Option<usize> = None;
+        let mut copy_layout_new_page = false;
 
         // Auto-expire delete confirmation after 4 seconds.
         let is_confirming_delete = match self.delete_page_confirm {
@@ -2694,52 +3046,105 @@ impl RyunixApp {
         ui.vertical_centered(|ui| {
             ui.add_space(((ui.available_height() - (tile_size * 3.0 + gap * 2.0 + 146.0)) * 0.4).max(4.0));
 
-            // Outer top toolbar aligned with the device bezel: visible 2-click Delete Page for non-Home pages.
+            // Outer top toolbar aligned with the device bezel: Copy Layout (left) and 2-click Delete Page (right).
             ui.allocate_ui_with_layout(
                 Vec2::new(bezel_outer_w, 28.0),
-                Layout::right_to_left(Align::Center),
+                Layout::left_to_right(Align::Center),
                 |ui| {
-                    if page_count > 1 && active_page > 0 {
-                        let btn_label = if is_confirming_delete {
-                            "Confirm Delete"
-                        } else {
-                            "Delete Page"
-                        };
-                        let btn_fill = if is_confirming_delete {
-                            ERROR
-                        } else {
-                            Color32::from_rgb(48, 28, 30)
-                        };
-                        let btn_stroke = if is_confirming_delete {
-                            Color32::from_rgb(252, 165, 165)
-                        } else {
-                            Color32::from_rgb(220, 82, 82)
-                        };
-                        let btn_fg = if is_confirming_delete {
-                            Color32::WHITE
-                        } else {
-                            Color32::from_rgb(252, 165, 165)
-                        };
-                        let btn = egui::Button::new(
-                            RichText::new(btn_label).size(12.0).strong().color(btn_fg),
-                        )
-                        .fill(btn_fill)
-                        .stroke(Stroke::new(1.2_f32, btn_stroke))
-                        .corner_radius(CornerRadius::same(7))
-                        .min_size(Vec2::new(if is_confirming_delete { 118.0 } else { 96.0 }, 26.0));
-                        let tip = if is_confirming_delete {
-                            format!("Click again to permanently delete Page {}", active_page + 1)
-                        } else {
-                            format!("Delete Page {} (click twice to confirm)", active_page + 1)
-                        };
-                        if ui.add(btn).on_hover_text(tip).clicked() {
-                            if is_confirming_delete {
-                                perform_delete_page = true;
+                    let cur_page_name = Self::page_display_name(active_page);
+                    let copy_btn = ui.menu_button(
+                        RichText::new("Copy Layout").size(12.0).color(TEXT_PRIMARY),
+                        |ui| {
+                            ui.set_min_width(170.0);
+                            ui.label(
+                                RichText::new(format!("Copy {cur_page_name} to:"))
+                                    .size(11.0)
+                                    .color(TEXT_MUTED),
+                            );
+                            ui.separator();
+                            for p in 0..page_count {
+                                if p == active_page {
+                                    continue;
+                                }
+                                let target_name = Self::page_display_name(p);
+                                if ui
+                                    .button(target_name)
+                                    .on_hover_text(format!(
+                                        "Overwrite all buttons on {} with {cur_page_name}",
+                                        Self::page_display_name(p)
+                                    ))
+                                    .clicked()
+                                {
+                                    copy_layout_target = Some(p);
+                                    ui.close_menu();
+                                }
+                            }
+                            if page_count < config::MAX_PAGES {
+                                if page_count > 1 {
+                                    ui.separator();
+                                }
+                                let new_label = format!("+ New Page (Page {})", page_count + 1);
+                                if ui
+                                    .button(RichText::new(new_label).color(ACCENT))
+                                    .on_hover_text(format!(
+                                        "Create Page {} and copy all buttons from {cur_page_name}",
+                                        page_count + 1
+                                    ))
+                                    .clicked()
+                                {
+                                    copy_layout_new_page = true;
+                                    ui.close_menu();
+                                }
+                            }
+                        },
+                    );
+                    copy_btn.response.on_hover_text(format!(
+                        "Copy all buttons from {cur_page_name} to another page"
+                    ));
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if page_count > 1 && active_page > 0 {
+                            let btn_label = if is_confirming_delete {
+                                "Confirm Delete"
                             } else {
-                                request_confirm_delete = true;
+                                "Delete Page"
+                            };
+                            let btn_fill = if is_confirming_delete {
+                                ERROR
+                            } else {
+                                Color32::from_rgb(48, 28, 30)
+                            };
+                            let btn_stroke = if is_confirming_delete {
+                                Color32::from_rgb(252, 165, 165)
+                            } else {
+                                Color32::from_rgb(220, 82, 82)
+                            };
+                            let btn_fg = if is_confirming_delete {
+                                Color32::WHITE
+                            } else {
+                                Color32::from_rgb(252, 165, 165)
+                            };
+                            let btn = egui::Button::new(
+                                RichText::new(btn_label).size(12.0).strong().color(btn_fg),
+                            )
+                            .fill(btn_fill)
+                            .stroke(Stroke::new(1.2_f32, btn_stroke))
+                            .corner_radius(CornerRadius::same(7))
+                            .min_size(Vec2::new(if is_confirming_delete { 118.0 } else { 96.0 }, 26.0));
+                            let tip = if is_confirming_delete {
+                                format!("Click again to permanently delete Page {}", active_page + 1)
+                            } else {
+                                format!("Delete Page {} (click twice to confirm)", active_page + 1)
+                            };
+                            if ui.add(btn).on_hover_text(tip).clicked() {
+                                if is_confirming_delete {
+                                    perform_delete_page = true;
+                                } else {
+                                    request_confirm_delete = true;
+                                }
                             }
                         }
-                    }
+                    });
                 },
             );
             ui.add_space(6.0);
@@ -2982,6 +3387,10 @@ impl RyunixApp {
                 );
             } else if perform_delete_page {
                 self.remove_active_page();
+            } else if let Some(target_page) = copy_layout_target {
+                self.copy_page_layout_to(active_page, target_page);
+            } else if copy_layout_new_page {
+                self.copy_page_layout_to_new_page(active_page);
             } else if let Some(p) = switch_page {
                 self.switch_page_by_index(p);
             } else if add_page_now {
@@ -3752,6 +4161,7 @@ fn render_action_inspector(
                     ("Sleep PC", Action::SleepPc),
                     ("Hotkey", Action::Hotkey { ctrl: true, alt: false, shift: false, win: false, key: "C".into() }),
                     ("Media Key", Action::MediaKey { kind: MediaKind::PlayPause }),
+                    ("Audio Output", Action::SwitchAudioOutput),
                     ("Mouse Event", Action::Mouse { kind: MouseKind::LeftClick }),
                     ("Open URL", Action::OpenUrl { url: "https://".into() }),
                     ("Run Command", Action::RunCommand { command: String::new() }),
@@ -3815,6 +4225,13 @@ fn render_action_inspector(
         Action::None => {
             ui.label(
                 RichText::new("Drag any action onto a key, drop an .exe/.lnk file, or drag a key outside to clear.")
+                    .size(11.0)
+                    .color(TEXT_MUTED),
+            );
+        }
+        Action::SwitchAudioOutput => {
+            ui.label(
+                RichText::new("Cycles through all active Windows playback devices (1 → 2 → … → 1).")
                     .size(11.0)
                     .color(TEXT_MUTED),
             );
@@ -4057,6 +4474,7 @@ fn render_simple_action_editor(
             let opts = [
                 ("Hotkey", Action::Hotkey { ctrl: false, alt: false, shift: false, win: false, key: "Enter".into() }),
                 ("Media Key", Action::MediaKey { kind: MediaKind::PlayPause }),
+                ("Audio Output", Action::SwitchAudioOutput),
                 ("Mouse Event", Action::Mouse { kind: MouseKind::LeftClick }),
                 ("Type Text", Action::TypeText { text: String::new() }),
                 ("Open URL", Action::OpenUrl { url: "https://".into() }),
@@ -4308,6 +4726,7 @@ impl eframe::App for RyunixApp {
             self.handle_dropped_os_files(ctx);
         }
 
-        ctx.request_repaint_after(Duration::from_millis(60));
+        let repaint_ms = if self.connected { 16 } else { 120 };
+        ctx.request_repaint_after(Duration::from_millis(repaint_ms));
     }
 }

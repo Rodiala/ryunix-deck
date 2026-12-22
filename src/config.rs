@@ -13,6 +13,34 @@ pub enum IconFit {
     Contain,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum IconPack {
+    #[default]
+    Default,
+    Logo,
+    Line,
+}
+
+impl IconPack {
+    pub const ALL: [IconPack; 3] = [IconPack::Default, IconPack::Logo, IconPack::Line];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            IconPack::Default => "Classic",
+            IconPack::Logo => "Logo",
+            IconPack::Line => "Line",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            IconPack::Default => "Default SDF icons",
+            IconPack::Logo => "Bold geometric marks",
+            IconPack::Line => "Crisp rounded strokes",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum KeyStyle {
     #[default]
@@ -249,6 +277,7 @@ pub enum Action {
     SystemMonitor {
         metric: SysMetric,
     },
+    SwitchAudioOutput,
     SleepPc,
 }
 
@@ -274,6 +303,7 @@ impl Action {
             Action::MultiAction { .. } => "Multi Action",
             Action::ToggleAction { .. } => "Action Cycle",
             Action::SystemMonitor { .. } => "System Monitor",
+            Action::SwitchAudioOutput => "Audio Output",
             Action::SleepPc => "Sleep PC",
         }
     }
@@ -354,6 +384,7 @@ pub fn default_streamdeck_icon_for_action(action: &Action) -> Option<IconId> {
             SysMetric::Uptime | SysMetric::LastActive => IconId::History,
             _ => IconId::Bolt,
         }),
+        Action::SwitchAudioOutput => Some(IconId::AudioSwitch),
         Action::SleepPc => Some(IconId::Sleep),
     }
 }
@@ -513,6 +544,22 @@ impl Profile {
         true
     }
 
+    pub fn copy_page_layout(&mut self, from_page: usize, to_page: usize) -> bool {
+        let count = self.page_count();
+        if from_page >= count || to_page >= count || from_page == to_page {
+            return false;
+        }
+        let cloned = match from_page {
+            0 => self.keys.clone(),
+            n => self.extra_pages[n - 1].clone(),
+        };
+        match to_page {
+            0 => self.keys = cloned,
+            n => self.extra_pages[n - 1] = cloned,
+        }
+        true
+    }
+
     pub fn normalize(&mut self) {
         self.keys.resize_with(KEY_COUNT, KeyConfig::default);
         self.keys.truncate(KEY_COUNT);
@@ -554,6 +601,10 @@ pub struct AppConfig {
     pub wallpaper_color: [u8; 3],
     #[serde(default)]
     pub icon_theme: KeyTheme,
+    #[serde(default)]
+    pub icon_pack: IconPack,
+    #[serde(default = "default_true")]
+    pub show_icon_bg: bool,
     #[serde(default = "default_true")]
     pub close_to_tray: bool,
     #[serde(default)]
@@ -764,6 +815,8 @@ impl Default for AppConfig {
             press_debounce_ms: default_press_debounce_ms(),
             wallpaper_color: [0, 0, 0],
             icon_theme: KeyTheme::MinimalDark,
+            icon_pack: IconPack::Default,
+            show_icon_bg: true,
             close_to_tray: true,
             start_with_windows: false,
             start_minimized: true,
@@ -875,6 +928,7 @@ mod tests {
     fn icon_theme_and_tray_settings_persist_with_safe_defaults() {
         let mut cfg = AppConfig::default();
         cfg.icon_theme = KeyTheme::WindowsUltra;
+        cfg.icon_pack = IconPack::Logo;
         cfg.close_to_tray = false;
         cfg.start_with_windows = true;
         cfg.start_minimized = false;
@@ -882,6 +936,7 @@ mod tests {
         let json = serde_json::to_string(&cfg).expect("serialize config");
         let loaded: AppConfig = serde_json::from_str(&json).expect("deserialize config");
         assert_eq!(loaded.icon_theme, KeyTheme::WindowsUltra);
+        assert_eq!(loaded.icon_pack, IconPack::Logo);
         assert!(!loaded.close_to_tray);
         assert!(loaded.start_with_windows);
         assert!(!loaded.start_minimized);
@@ -891,6 +946,7 @@ mod tests {
         let mut legacy_cfg: AppConfig = serde_json::from_str(legacy).expect("deserialize legacy");
         legacy_cfg.normalize();
         assert_eq!(legacy_cfg.icon_theme, KeyTheme::MinimalDark);
+        assert_eq!(legacy_cfg.icon_pack, IconPack::Default);
         assert!(legacy_cfg.close_to_tray);
         assert!(!legacy_cfg.start_with_windows);
         assert!(legacy_cfg.start_minimized);
@@ -967,5 +1023,30 @@ mod tests {
             let parsed: Action = serde_json::from_str(&json).expect("deserialize page action");
             assert_eq!(parsed, act);
         }
+    }
+
+    #[test]
+    fn copy_page_layout_clones_all_slots_and_guards_bounds() {
+        let mut p = Profile::new("Work");
+        p.keys[0].label = "HOME0".into();
+        p.keys[5].label = "HOME5".into();
+        let p2 = p.add_page().expect("add page 2");
+        assert_eq!(p2, 1);
+
+        assert!(!p.copy_page_layout(0, 0));
+        assert!(!p.copy_page_layout(0, 5));
+        assert!(!p.copy_page_layout(5, 0));
+
+        assert!(p.copy_page_layout(0, 1));
+        assert_eq!(p.extra_pages[0][0].label, "HOME0");
+        assert_eq!(p.extra_pages[0][5].label, "HOME5");
+
+        // Deep clone: mutating target must not affect source.
+        p.extra_pages[0][0].label = "EDITED".into();
+        assert_eq!(p.keys[0].label, "HOME0");
+
+        // Reverse copy (Page 2 -> Home).
+        assert!(p.copy_page_layout(1, 0));
+        assert_eq!(p.keys[0].label, "EDITED");
     }
 }

@@ -1,5 +1,206 @@
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::OnceLock;
+
+use image::imageops::FilterType;
 use image::{Rgba, RgbaImage};
 use serde::{Deserialize, Serialize};
+
+use crate::config::IconPack;
+
+static ACTIVE_ICON_PACK: AtomicU8 = AtomicU8::new(0);
+static SHOW_ICON_BG: AtomicBool = AtomicBool::new(true);
+
+pub fn set_active_icon_pack(pack: IconPack) {
+    ACTIVE_ICON_PACK.store(
+        match pack {
+            IconPack::Default => 0,
+            IconPack::Logo => 1,
+            IconPack::Line => 2,
+        },
+        Ordering::Relaxed,
+    );
+}
+
+pub fn active_icon_pack() -> IconPack {
+    match ACTIVE_ICON_PACK.load(Ordering::Relaxed) {
+        1 => IconPack::Logo,
+        2 => IconPack::Line,
+        _ => IconPack::Default,
+    }
+}
+
+pub fn set_show_icon_bg(show: bool) {
+    SHOW_ICON_BG.store(show, Ordering::Relaxed);
+}
+
+pub fn show_icon_bg() -> bool {
+    SHOW_ICON_BG.load(Ordering::Relaxed)
+}
+
+fn logo_png_bytes(icon: IconId) -> &'static [u8] {
+    match icon {
+        IconId::Play => include_bytes!("../assets/icons-logo/png/play.png"),
+        IconId::Pause => include_bytes!("../assets/icons-logo/png/pause.png"),
+        IconId::PlayPause => include_bytes!("../assets/icons-logo/png/play_pause.png"),
+        IconId::Stop => include_bytes!("../assets/icons-logo/png/stop.png"),
+        IconId::Next => include_bytes!("../assets/icons-logo/png/next.png"),
+        IconId::Prev => include_bytes!("../assets/icons-logo/png/prev.png"),
+        IconId::VolumeUp => include_bytes!("../assets/icons-logo/png/volume_up.png"),
+        IconId::VolumeDown => include_bytes!("../assets/icons-logo/png/volume_down.png"),
+        IconId::Mute => include_bytes!("../assets/icons-logo/png/mute.png"),
+        IconId::AudioSwitch => include_bytes!("../assets/icons-logo/png/audio_switch.png"),
+        IconId::Mic => include_bytes!("../assets/icons-logo/png/mic.png"),
+        IconId::MicOff => include_bytes!("../assets/icons-logo/png/mic_off.png"),
+        IconId::Music => include_bytes!("../assets/icons-logo/png/music.png"),
+        IconId::Terminal => include_bytes!("../assets/icons-logo/png/terminal.png"),
+        IconId::TaskMgr => include_bytes!("../assets/icons-logo/png/task_mgr.png"),
+        IconId::Lock => include_bytes!("../assets/icons-logo/png/lock.png"),
+        IconId::Desktop => include_bytes!("../assets/icons-logo/png/desktop.png"),
+        IconId::Sleep => include_bytes!("../assets/icons-logo/png/sleep.png"),
+        IconId::Power => include_bytes!("../assets/icons-logo/png/power.png"),
+        IconId::Close => include_bytes!("../assets/icons-logo/png/close.png"),
+        IconId::Screenshot => include_bytes!("../assets/icons-logo/png/screenshot.png"),
+        IconId::Camera => include_bytes!("../assets/icons-logo/png/camera.png"),
+        IconId::Calculator => include_bytes!("../assets/icons-logo/png/calculator.png"),
+        IconId::Folder => include_bytes!("../assets/icons-logo/png/folder.png"),
+        IconId::Search => include_bytes!("../assets/icons-logo/png/search.png"),
+        IconId::Settings => include_bytes!("../assets/icons-logo/png/settings.png"),
+        IconId::Globe => include_bytes!("../assets/icons-logo/png/globe.png"),
+        IconId::Back => include_bytes!("../assets/icons-logo/png/back.png"),
+        IconId::Forward => include_bytes!("../assets/icons-logo/png/forward.png"),
+        IconId::Refresh => include_bytes!("../assets/icons-logo/png/refresh.png"),
+        IconId::Bookmark => include_bytes!("../assets/icons-logo/png/bookmark.png"),
+        IconId::Mouse => include_bytes!("../assets/icons-logo/png/mouse.png"),
+        IconId::BrightnessUp => include_bytes!("../assets/icons-logo/png/brightness_up.png"),
+        IconId::BrightnessDown => include_bytes!("../assets/icons-logo/png/brightness_down.png"),
+        IconId::Layers => include_bytes!("../assets/icons-logo/png/layers.png"),
+        IconId::MultiAction => include_bytes!("../assets/icons-logo/png/multi_action.png"),
+        IconId::Cycle => include_bytes!("../assets/icons-logo/png/cycle.png"),
+        IconId::Record => include_bytes!("../assets/icons-logo/png/record.png"),
+        IconId::Chat => include_bytes!("../assets/icons-logo/png/chat.png"),
+        IconId::Code => include_bytes!("../assets/icons-logo/png/code.png"),
+        IconId::Bolt => include_bytes!("../assets/icons-logo/png/bolt.png"),
+        IconId::Clock => include_bytes!("../assets/icons-logo/png/clock.png"),
+        IconId::History => include_bytes!("../assets/icons-logo/png/history.png"),
+    }
+}
+
+fn line_png_bytes(icon: IconId) -> &'static [u8] {
+    match icon {
+        IconId::Play => include_bytes!("../assets/icons-line/png/play.png"),
+        IconId::Pause => include_bytes!("../assets/icons-line/png/pause.png"),
+        IconId::PlayPause => include_bytes!("../assets/icons-line/png/play_pause.png"),
+        IconId::Stop => include_bytes!("../assets/icons-line/png/stop.png"),
+        IconId::Next => include_bytes!("../assets/icons-line/png/next.png"),
+        IconId::Prev => include_bytes!("../assets/icons-line/png/prev.png"),
+        IconId::VolumeUp => include_bytes!("../assets/icons-line/png/volume_up.png"),
+        IconId::VolumeDown => include_bytes!("../assets/icons-line/png/volume_down.png"),
+        IconId::Mute => include_bytes!("../assets/icons-line/png/mute.png"),
+        IconId::AudioSwitch => include_bytes!("../assets/icons-line/png/audio_switch.png"),
+        IconId::Mic => include_bytes!("../assets/icons-line/png/mic.png"),
+        IconId::MicOff => include_bytes!("../assets/icons-line/png/mic_off.png"),
+        IconId::Music => include_bytes!("../assets/icons-line/png/music.png"),
+        IconId::Terminal => include_bytes!("../assets/icons-line/png/terminal.png"),
+        IconId::TaskMgr => include_bytes!("../assets/icons-line/png/task_mgr.png"),
+        IconId::Lock => include_bytes!("../assets/icons-line/png/lock.png"),
+        IconId::Desktop => include_bytes!("../assets/icons-line/png/desktop.png"),
+        IconId::Sleep => include_bytes!("../assets/icons-line/png/sleep.png"),
+        IconId::Power => include_bytes!("../assets/icons-line/png/power.png"),
+        IconId::Close => include_bytes!("../assets/icons-line/png/close.png"),
+        IconId::Screenshot => include_bytes!("../assets/icons-line/png/screenshot.png"),
+        IconId::Camera => include_bytes!("../assets/icons-line/png/camera.png"),
+        IconId::Calculator => include_bytes!("../assets/icons-line/png/calculator.png"),
+        IconId::Folder => include_bytes!("../assets/icons-line/png/folder.png"),
+        IconId::Search => include_bytes!("../assets/icons-line/png/search.png"),
+        IconId::Settings => include_bytes!("../assets/icons-line/png/settings.png"),
+        IconId::Globe => include_bytes!("../assets/icons-line/png/globe.png"),
+        IconId::Back => include_bytes!("../assets/icons-line/png/back.png"),
+        IconId::Forward => include_bytes!("../assets/icons-line/png/forward.png"),
+        IconId::Refresh => include_bytes!("../assets/icons-line/png/refresh.png"),
+        IconId::Bookmark => include_bytes!("../assets/icons-line/png/bookmark.png"),
+        IconId::Mouse => include_bytes!("../assets/icons-line/png/mouse.png"),
+        IconId::BrightnessUp => include_bytes!("../assets/icons-line/png/brightness_up.png"),
+        IconId::BrightnessDown => include_bytes!("../assets/icons-line/png/brightness_down.png"),
+        IconId::Layers => include_bytes!("../assets/icons-line/png/layers.png"),
+        IconId::MultiAction => include_bytes!("../assets/icons-line/png/multi_action.png"),
+        IconId::Cycle => include_bytes!("../assets/icons-line/png/cycle.png"),
+        IconId::Record => include_bytes!("../assets/icons-line/png/record.png"),
+        IconId::Chat => include_bytes!("../assets/icons-line/png/chat.png"),
+        IconId::Code => include_bytes!("../assets/icons-line/png/code.png"),
+        IconId::Bolt => include_bytes!("../assets/icons-line/png/bolt.png"),
+        IconId::Clock => include_bytes!("../assets/icons-line/png/clock.png"),
+        IconId::History => include_bytes!("../assets/icons-line/png/history.png"),
+    }
+}
+
+fn logo_icon_cache() -> &'static HashMap<IconId, RgbaImage> {
+    static CACHE: OnceLock<HashMap<IconId, RgbaImage>> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        let mut map = HashMap::with_capacity(IconId::ALL.len());
+        for icon in IconId::ALL {
+            if let Ok(img) = image::load_from_memory(logo_png_bytes(icon)) {
+                map.insert(icon, img.to_rgba8());
+            }
+        }
+        map
+    })
+}
+
+fn line_icon_cache() -> &'static HashMap<IconId, RgbaImage> {
+    static CACHE: OnceLock<HashMap<IconId, RgbaImage>> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        let mut map = HashMap::with_capacity(IconId::ALL.len());
+        for icon in IconId::ALL {
+            if let Ok(img) = image::load_from_memory(line_png_bytes(icon)) {
+                map.insert(icon, img.to_rgba8());
+            }
+        }
+        map
+    })
+}
+
+fn draw_png_icon_to_rgba(
+    canvas: &mut RgbaImage,
+    icon: IconId,
+    pack: IconPack,
+    color: [u8; 3],
+    cx: f32,
+    cy: f32,
+    half: f32,
+) -> bool {
+    let cache = match pack {
+        IconPack::Logo => logo_icon_cache(),
+        IconPack::Line => line_icon_cache(),
+        IconPack::Default => return false,
+    };
+    let Some(src) = cache.get(&icon) else {
+        return false;
+    };
+    let target = (half * 2.15).round().clamp(8.0, 256.0) as u32;
+    let resized = image::imageops::resize(src, target, target, FilterType::Lanczos3);
+    let ox = (cx - target as f32 * 0.5).round() as i32;
+    let oy = (cy - target as f32 * 0.5).round() as i32;
+    let cw = canvas.width() as i32;
+    let ch = canvas.height() as i32;
+    for sy in 0..target as i32 {
+        let dy = oy + sy;
+        if dy < 0 || dy >= ch {
+            continue;
+        }
+        for sx in 0..target as i32 {
+            let dx = ox + sx;
+            if dx < 0 || dx >= cw {
+                continue;
+            }
+            let a = resized.get_pixel(sx as u32, sy as u32).0[3] as f32 / 255.0;
+            if a > 0.004 {
+                blend_pixel(canvas.get_pixel_mut(dx as u32, dy as u32), color, a);
+            }
+        }
+    }
+    true
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum IconId {
@@ -13,6 +214,7 @@ pub enum IconId {
     VolumeUp,
     VolumeDown,
     Mute,
+    AudioSwitch,
     Mic,
     MicOff,
     Music,
@@ -52,7 +254,7 @@ pub enum IconId {
 }
 
 impl IconId {
-    pub const ALL: [IconId; 42] = [
+    pub const ALL: [IconId; 43] = [
         IconId::Play,
         IconId::Pause,
         IconId::PlayPause,
@@ -62,6 +264,7 @@ impl IconId {
         IconId::VolumeUp,
         IconId::VolumeDown,
         IconId::Mute,
+        IconId::AudioSwitch,
         IconId::Mic,
         IconId::MicOff,
         IconId::Music,
@@ -108,6 +311,7 @@ impl IconId {
             IconId::VolumeUp => "Vol +",
             IconId::VolumeDown => "Vol -",
             IconId::Mute => "Mute",
+            IconId::AudioSwitch => "Audio Switch",
             IconId::Mic => "Mic",
             IconId::MicOff => "Mic Off",
             IconId::Music => "Music",
@@ -156,6 +360,7 @@ impl IconId {
             IconId::VolumeUp => "Increase system or media volume",
             IconId::VolumeDown => "Decrease system or media volume",
             IconId::Mute => "Mute or unmute speaker/audio output",
+            IconId::AudioSwitch => "Cycle active Windows audio output devices",
             IconId::Mic => "Microphone active / unmute mic",
             IconId::MicOff => "Mute microphone input",
             IconId::Music => "Audio, Spotify, or media controls",
@@ -216,7 +421,8 @@ impl IconId {
     }
 }
 
-/// Draw an anti-aliased SDF icon into `canvas` centered at `(cx, cy)` with radius `half`.
+/// Draw an icon using the active `IconPack` (`Default` SDF or `Logo` embedded SVG/PNG)
+/// into `canvas` centered at `(cx, cy)` with radius `half`.
 pub fn draw_icon_to_rgba(
     canvas: &mut RgbaImage,
     icon: IconId,
@@ -225,7 +431,22 @@ pub fn draw_icon_to_rgba(
     cy: f32,
     half: f32,
 ) {
+    draw_icon_with_pack(canvas, icon, active_icon_pack(), color, cx, cy, half);
+}
+
+pub fn draw_icon_with_pack(
+    canvas: &mut RgbaImage,
+    icon: IconId,
+    pack: IconPack,
+    color: [u8; 3],
+    cx: f32,
+    cy: f32,
+    half: f32,
+) {
     if half <= 1.0 {
+        return;
+    }
+    if pack != IconPack::Default && draw_png_icon_to_rgba(canvas, icon, pack, color, cx, cy, half) {
         return;
     }
     let aa = 1.15 / half;
@@ -393,6 +614,11 @@ fn icon_sdf(icon: IconId, x: f32, y: f32) -> f32 {
             let x1 = sd_seg(x, y, 0.24, -0.26, 0.68, 0.26, 0.072);
             let x2 = sd_seg(x, y, 0.68, -0.26, 0.24, 0.26, 0.072);
             s_min(sp, s_min(x1, x2))
+        }
+        IconId::AudioSwitch => {
+            let cyc = icon_sdf(IconId::Cycle, x * 0.90, y * 0.90) / 0.90;
+            let sp = sd_speaker(x * 1.38 + 0.08, y * 1.38) / 1.38;
+            s_min(cyc, sp)
         }
         IconId::Mic => {
             let cap = sd_box(x, y, 0.0, -0.22, 0.23, 0.38, 0.23);
@@ -632,9 +858,51 @@ mod tests {
     fn all_icons_render_visible_pixels() {
         for icon in IconId::ALL {
             let mut canvas = RgbaImage::from_pixel(64, 64, Rgba([0, 0, 0, 255]));
-            draw_icon_to_rgba(&mut canvas, icon, [255, 255, 255], 32.0, 32.0, 24.0);
+            draw_icon_with_pack(
+                &mut canvas,
+                icon,
+                IconPack::Default,
+                [255, 255, 255],
+                32.0,
+                32.0,
+                24.0,
+            );
             let lit = canvas.pixels().filter(|p| p.0[0] > 100).count();
-            assert!(lit > 40, "icon {:?} rendered too few pixels ({lit})", icon);
+            assert!(lit > 40, "default icon {:?} rendered too few pixels ({lit})", icon);
+
+            let mut logo_canvas = RgbaImage::from_pixel(64, 64, Rgba([0, 0, 0, 255]));
+            draw_icon_with_pack(
+                &mut logo_canvas,
+                icon,
+                IconPack::Logo,
+                [255, 255, 255],
+                32.0,
+                32.0,
+                24.0,
+            );
+            let logo_lit = logo_canvas.pixels().filter(|p| p.0[0] > 80).count();
+            assert!(
+                logo_lit > 60,
+                "logo icon {:?} rendered too few pixels ({logo_lit})",
+                icon
+            );
+
+            let mut line_canvas = RgbaImage::from_pixel(64, 64, Rgba([0, 0, 0, 255]));
+            draw_icon_with_pack(
+                &mut line_canvas,
+                icon,
+                IconPack::Line,
+                [255, 255, 255],
+                32.0,
+                32.0,
+                24.0,
+            );
+            let line_lit = line_canvas.pixels().filter(|p| p.0[0] > 80).count();
+            assert!(
+                line_lit > 60,
+                "line icon {:?} rendered too few pixels ({line_lit})",
+                icon
+            );
         }
     }
 }

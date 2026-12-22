@@ -48,6 +48,10 @@ pub fn execute_action(action: &Action) -> Result<ActionOutcome, String> {
             "Monitor: {}",
             metric.label()
         ))),
+        Action::SwitchAudioOutput => {
+            let name = switch_next_audio_output()?;
+            Ok(ActionOutcome::Executed(format!("Audio: {name}")))
+        }
         Action::SleepPc => {
             sleep_pc()?;
             Ok(ActionOutcome::Executed("Put PC to sleep".into()))
@@ -202,6 +206,316 @@ fn resolve_vk(name: &str) -> Option<u16> {
         "RIGHT" => Some(VK_RIGHT),
         _ => None,
     }
+}
+
+#[cfg(target_os = "windows")]
+mod audio_switch {
+    use std::ffi::c_void;
+    use std::ptr;
+
+    use windows_sys::core::GUID;
+    use windows_sys::Win32::System::Com::{
+        CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+        CoUninitialize,
+    };
+
+    const S_OK: i32 = 0;
+    const S_FALSE: i32 = 1;
+    const RPC_E_CHANGED_MODE: i32 = -2147417850_i32; // 0x80010106
+    const E_RENDER: u32 = 0;
+    const E_CONSOLE: u32 = 0;
+    const E_MULTIMEDIA: u32 = 1;
+    const E_COMMUNICATIONS: u32 = 2;
+    const DEVICE_STATE_ACTIVE: u32 = 1;
+    const STGM_READ: u32 = 0;
+    const VT_LPWSTR: u16 = 31;
+
+    const CLSID_MMDEVICE_ENUMERATOR: GUID = GUID {
+        data1: 0xBCDE0395,
+        data2: 0xE52F,
+        data3: 0x467C,
+        data4: [0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E],
+    };
+    const IID_IMMDEVICE_ENUMERATOR: GUID = GUID {
+        data1: 0xA95664D2,
+        data2: 0x9614,
+        data3: 0x4F35,
+        data4: [0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6],
+    };
+    const CLSID_POLICY_CONFIG: GUID = GUID {
+        data1: 0x870AF99C,
+        data2: 0x171D,
+        data3: 0x4F9E,
+        data4: [0xAF, 0x0D, 0xE6, 0x3D, 0xF4, 0x0C, 0x2B, 0xC9],
+    };
+    const IID_IPOLICY_CONFIG: GUID = GUID {
+        data1: 0xF8679F50,
+        data2: 0x850A,
+        data3: 0x41CF,
+        data4: [0x9C, 0x72, 0x43, 0x0F, 0x29, 0x02, 0x90, 0xC8],
+    };
+
+    #[repr(C)]
+    struct PropertyKey {
+        fmtid: GUID,
+        pid: u32,
+    }
+
+    const PKEY_DEVICE_FRIENDLY_NAME: PropertyKey = PropertyKey {
+        fmtid: GUID {
+            data1: 0xA45C254E,
+            data2: 0xDF1C,
+            data3: 0x4EFD,
+            data4: [0x80, 0x20, 0x67, 0xD1, 0x46, 0xA8, 0x50, 0xE0],
+        },
+        pid: 14,
+    };
+
+    #[repr(C)]
+    struct PropVariant {
+        vt: u16,
+        reserved1: u16,
+        reserved2: u16,
+        reserved3: u16,
+        pwsz_val: *mut u16,
+        extra: u64,
+    }
+
+    #[link(name = "ole32")]
+    extern "system" {
+        fn PropVariantClear(pvar: *mut PropVariant) -> i32;
+    }
+
+    struct ComInitGuard {
+        should_uninit: bool,
+    }
+
+    impl ComInitGuard {
+        fn new() -> Result<Self, String> {
+            let hr = unsafe { CoInitializeEx(ptr::null(), COINIT_MULTITHREADED as u32) };
+            if hr == S_OK || hr == S_FALSE {
+                Ok(Self { should_uninit: true })
+            } else if hr == RPC_E_CHANGED_MODE {
+                Ok(Self { should_uninit: false })
+            } else {
+                Err(format!("CoInitializeEx failed: 0x{:08X}", hr as u32))
+            }
+        }
+    }
+
+    impl Drop for ComInitGuard {
+        fn drop(&mut self) {
+            if self.should_uninit {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+
+    struct ComPtr(*mut c_void);
+
+    impl ComPtr {
+        fn as_ptr(&self) -> *mut c_void {
+            self.0
+        }
+
+        unsafe fn vtable_fn(&self, index: usize) -> *const c_void {
+            let vtbl = *(self.0 as *const *const *const c_void);
+            *vtbl.add(index)
+        }
+    }
+
+    impl Drop for ComPtr {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    let release: extern "system" fn(*mut c_void) -> u32 =
+                        std::mem::transmute(self.vtable_fn(2));
+                    release(self.0);
+                }
+            }
+        }
+    }
+
+    unsafe fn wide_ptr_to_string(p: *const u16) -> String {
+        if p.is_null() {
+            return String::new();
+        }
+        let mut len = 0usize;
+        while *p.add(len) != 0 {
+            len += 1;
+        }
+        String::from_utf16_lossy(std::slice::from_raw_parts(p, len))
+    }
+
+    unsafe fn device_id(dev: &ComPtr) -> Result<String, String> {
+        let get_id: extern "system" fn(*mut c_void, *mut *mut u16) -> i32 =
+            std::mem::transmute(dev.vtable_fn(5));
+        let mut raw_id: *mut u16 = ptr::null_mut();
+        let hr = get_id(dev.as_ptr(), &mut raw_id);
+        if hr != S_OK || raw_id.is_null() {
+            return Err(format!("IMMDevice::GetId failed: 0x{:08X}", hr as u32));
+        }
+        let s = wide_ptr_to_string(raw_id);
+        CoTaskMemFree(raw_id as *const c_void);
+        Ok(s)
+    }
+
+    unsafe fn device_friendly_name(dev: &ComPtr) -> String {
+        let open_props: extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> i32 =
+            std::mem::transmute(dev.vtable_fn(4));
+        let mut store_raw: *mut c_void = ptr::null_mut();
+        if open_props(dev.as_ptr(), STGM_READ, &mut store_raw) != S_OK || store_raw.is_null() {
+            return "Audio Output".into();
+        }
+        let store = ComPtr(store_raw);
+        let get_value: extern "system" fn(*mut c_void, *const PropertyKey, *mut PropVariant) -> i32 =
+            std::mem::transmute(store.vtable_fn(5));
+        let mut pv = PropVariant {
+            vt: 0,
+            reserved1: 0,
+            reserved2: 0,
+            reserved3: 0,
+            pwsz_val: ptr::null_mut(),
+            extra: 0,
+        };
+        let hr = get_value(store.as_ptr(), &PKEY_DEVICE_FRIENDLY_NAME, &mut pv);
+        let name = if hr == S_OK && pv.vt == VT_LPWSTR && !pv.pwsz_val.is_null() {
+            wide_ptr_to_string(pv.pwsz_val)
+        } else {
+            "Audio Output".into()
+        };
+        PropVariantClear(&mut pv);
+        name
+    }
+
+    pub fn list_active_outputs() -> Result<(Vec<(String, String)>, Option<String>), String> {
+        let _com = ComInitGuard::new()?;
+        unsafe {
+            let mut enum_raw: *mut c_void = ptr::null_mut();
+            let hr = CoCreateInstance(
+                &CLSID_MMDEVICE_ENUMERATOR,
+                ptr::null_mut(),
+                CLSCTX_ALL,
+                &IID_IMMDEVICE_ENUMERATOR,
+                &mut enum_raw,
+            );
+            if hr != S_OK || enum_raw.is_null() {
+                return Err(format!("CoCreateInstance(MMDeviceEnumerator) failed: 0x{:08X}", hr as u32));
+            }
+            let enumerator = ComPtr(enum_raw);
+
+            let get_default: extern "system" fn(*mut c_void, u32, u32, *mut *mut c_void) -> i32 =
+                std::mem::transmute(enumerator.vtable_fn(4));
+            let mut def_raw: *mut c_void = ptr::null_mut();
+            let default_id = if get_default(enumerator.as_ptr(), E_RENDER, E_CONSOLE, &mut def_raw) == S_OK
+                && !def_raw.is_null()
+            {
+                let def_dev = ComPtr(def_raw);
+                device_id(&def_dev).ok()
+            } else {
+                None
+            };
+
+            let enum_endpoints: extern "system" fn(*mut c_void, u32, u32, *mut *mut c_void) -> i32 =
+                std::mem::transmute(enumerator.vtable_fn(3));
+            let mut col_raw: *mut c_void = ptr::null_mut();
+            let hr = enum_endpoints(enumerator.as_ptr(), E_RENDER, DEVICE_STATE_ACTIVE, &mut col_raw);
+            if hr != S_OK || col_raw.is_null() {
+                return Err(format!("EnumAudioEndpoints failed: 0x{:08X}", hr as u32));
+            }
+            let collection = ComPtr(col_raw);
+
+            let get_count: extern "system" fn(*mut c_void, *mut u32) -> i32 =
+                std::mem::transmute(collection.vtable_fn(3));
+            let mut count = 0u32;
+            let hr = get_count(collection.as_ptr(), &mut count);
+            if hr != S_OK {
+                return Err(format!("IMMDeviceCollection::GetCount failed: 0x{:08X}", hr as u32));
+            }
+
+            let get_item: extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> i32 =
+                std::mem::transmute(collection.vtable_fn(4));
+            let mut devices = Vec::with_capacity(count as usize);
+            for i in 0..count {
+                let mut dev_raw: *mut c_void = ptr::null_mut();
+                if get_item(collection.as_ptr(), i, &mut dev_raw) == S_OK && !dev_raw.is_null() {
+                    let dev = ComPtr(dev_raw);
+                    if let Ok(id) = device_id(&dev) {
+                        let name = device_friendly_name(&dev);
+                        devices.push((id, name));
+                    }
+                }
+            }
+            Ok((devices, default_id))
+        }
+    }
+
+    pub fn set_default_output(id: &str) -> Result<(), String> {
+        let _com = ComInitGuard::new()?;
+        let wide: Vec<u16> = id.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            let mut policy_raw: *mut c_void = ptr::null_mut();
+            let hr = CoCreateInstance(
+                &CLSID_POLICY_CONFIG,
+                ptr::null_mut(),
+                CLSCTX_ALL,
+                &IID_IPOLICY_CONFIG,
+                &mut policy_raw,
+            );
+            if hr != S_OK || policy_raw.is_null() {
+                return Err(format!("CoCreateInstance(PolicyConfig) failed: 0x{:08X}", hr as u32));
+            }
+            let policy = ComPtr(policy_raw);
+            let set_default: extern "system" fn(*mut c_void, *const u16, u32) -> i32 =
+                std::mem::transmute(policy.vtable_fn(13));
+            for role in [E_CONSOLE, E_MULTIMEDIA, E_COMMUNICATIONS] {
+                let hr = set_default(policy.as_ptr(), wide.as_ptr(), role);
+                if hr != S_OK {
+                    return Err(format!(
+                        "SetDefaultEndpoint(role={role}) failed: 0x{:08X}",
+                        hr as u32
+                    ));
+                }
+            }
+            Ok(())
+        }
+    }
+
+    pub fn switch_next() -> Result<String, String> {
+        let (devices, default_id) = list_active_outputs()?;
+        if devices.is_empty() {
+            return Err("No active audio output devices found".into());
+        }
+        if devices.len() == 1 {
+            return Ok(devices[0].1.clone());
+        }
+        let next_idx = match default_id.as_deref() {
+            Some(cur) => devices
+                .iter()
+                .position(|(id, _)| id == cur)
+                .map(|i| (i + 1) % devices.len())
+                .unwrap_or(0),
+            None => 0,
+        };
+        let (next_id, next_name) = &devices[next_idx];
+        set_default_output(next_id)?;
+        Ok(next_name.clone())
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub fn switch_next_audio_output() -> Result<String, String> {
+    audio_switch::switch_next()
+}
+
+#[cfg(all(test, target_os = "windows"))]
+pub fn list_audio_outputs() -> Result<(Vec<(String, String)>, Option<String>), String> {
+    audio_switch::list_active_outputs()
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn switch_next_audio_output() -> Result<String, String> {
+    Err("Audio output switching is only supported on Windows".into())
 }
 
 #[cfg(target_os = "windows")]
@@ -1472,6 +1786,24 @@ mod tests {
             })
         );
         assert!(restored, "minimized window should have been restored");
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn list_audio_outputs_reads_active_devices_and_serde_roundtrips() {
+        let act = Action::SwitchAudioOutput;
+        let json = serde_json::to_string(&act).expect("serialize SwitchAudioOutput");
+        let parsed: Action = serde_json::from_str(&json).expect("deserialize SwitchAudioOutput");
+        assert_eq!(parsed, act);
+
+        let (devices, default_id) = list_audio_outputs().expect("list_audio_outputs");
+        assert!(!devices.is_empty(), "expected at least one active audio output");
+        if let Some(def) = &default_id {
+            assert!(
+                devices.iter().any(|(id, _)| id == def),
+                "default device id {def} not found in active outputs: {devices:?}"
+            );
+        }
     }
 
     #[test]
