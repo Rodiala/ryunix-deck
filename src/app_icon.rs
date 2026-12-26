@@ -467,11 +467,11 @@ fn collect_shortcuts(dir: &Path, depth: u8, source: &'static str, out: &mut Vec<
             collect_shortcuts(&p, depth - 1, source, out);
             continue;
         }
-        let is_lnk = p
+        let is_shortcut = p
             .extension()
             .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
-        if !is_lnk {
+            .is_some_and(|e| e.eq_ignore_ascii_case("lnk") || e.eq_ignore_ascii_case("url"));
+        if !is_shortcut {
             continue;
         }
         let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else {
@@ -510,6 +510,14 @@ pub fn list_installed_apps() -> Vec<InstalledApp> {
                 .join("Start Menu")
                 .join("Programs");
             collect_shortcuts(&dir, 4, "User", &mut raw);
+        }
+        if let Some(profile) = std::env::var_os("USERPROFILE") {
+            let desktop = PathBuf::from(profile).join("Desktop");
+            collect_shortcuts(&desktop, 2, "Desktop", &mut raw);
+        }
+        if let Some(public) = std::env::var_os("PUBLIC") {
+            let desktop = PathBuf::from(public).join("Desktop");
+            collect_shortcuts(&desktop, 2, "Public", &mut raw);
         }
         const BUILTINS: &[(&str, &str)] = &[
             ("Calculator", "calc.exe"),

@@ -279,6 +279,7 @@ pub enum Action {
     },
     SwitchAudioOutput,
     SleepPc,
+    ShutdownPc,
 }
 
 impl Default for Action {
@@ -305,6 +306,7 @@ impl Action {
             Action::SystemMonitor { .. } => "System Monitor",
             Action::SwitchAudioOutput => "Audio Output",
             Action::SleepPc => "Sleep PC",
+            Action::ShutdownPc => "Shutdown PC",
         }
     }
 }
@@ -386,6 +388,7 @@ pub fn default_streamdeck_icon_for_action(action: &Action) -> Option<IconId> {
         }),
         Action::SwitchAudioOutput => Some(IconId::AudioSwitch),
         Action::SleepPc => Some(IconId::Sleep),
+        Action::ShutdownPc => Some(IconId::Power),
     }
 }
 
@@ -586,6 +589,20 @@ fn default_press_debounce_ms() -> u32 {
     50
 }
 
+fn default_custom_shortcut_icon() -> IconId {
+    IconId::Bolt
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CustomShortcut {
+    pub name: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default = "default_custom_shortcut_icon")]
+    pub icon: IconId,
+    pub action: Action,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub brightness: u8,
@@ -613,6 +630,8 @@ pub struct AppConfig {
     pub start_minimized: bool,
     pub active_profile: usize,
     pub profiles: Vec<Profile>,
+    #[serde(default)]
+    pub custom_shortcuts: Vec<CustomShortcut>,
 }
 
 impl Default for AppConfig {
@@ -822,6 +841,7 @@ impl Default for AppConfig {
             start_minimized: true,
             active_profile: 0,
             profiles: vec![main, media],
+            custom_shortcuts: Vec::new(),
         }
     }
 }
@@ -1048,5 +1068,32 @@ mod tests {
         // Reverse copy (Page 2 -> Home).
         assert!(p.copy_page_layout(1, 0));
         assert_eq!(p.keys[0].label, "EDITED");
+    }
+
+    #[test]
+    fn custom_shortcuts_default_empty_and_roundtrip() {
+        let cfg = AppConfig::default();
+        assert!(cfg.custom_shortcuts.is_empty());
+
+        let mut with_sc = cfg.clone();
+        with_sc.custom_shortcuts.push(CustomShortcut {
+            name: "Shutdown PC".into(),
+            label: "OFF".into(),
+            icon: IconId::Power,
+            action: Action::RunCommand {
+                command: "shutdown /s /t 0".into(),
+            },
+        });
+        let json = serde_json::to_string(&with_sc).expect("serialize config");
+        let parsed: AppConfig = serde_json::from_str(&json).expect("deserialize config");
+        assert_eq!(parsed.custom_shortcuts.len(), 1);
+        assert_eq!(parsed.custom_shortcuts[0].name, "Shutdown PC");
+        assert_eq!(parsed.custom_shortcuts[0].icon, IconId::Power);
+
+        // Legacy config JSON without custom_shortcuts field still loads cleanly.
+        let mut val: serde_json::Value = serde_json::from_str(&json).expect("parse value");
+        val.as_object_mut().unwrap().remove("custom_shortcuts");
+        let legacy: AppConfig = serde_json::from_value(val).expect("deserialize legacy config");
+        assert!(legacy.custom_shortcuts.is_empty());
     }
 }

@@ -24,9 +24,8 @@ use eframe::egui::{
 
 use actions::{ActionOutcome, PressDecision, PressInputTracker};
 use config::{
-    Action, AppConfig, DeviceControlKind, IconFit, IconPack, KeyConfig, KeyStyle, KeyTheme,
-    MediaKind,
-    MouseKind, MultiStep, PressActivationMode, Profile,
+    Action, AppConfig, CustomShortcut, DeviceControlKind, IconFit, IconPack, KeyConfig, KeyStyle,
+    KeyTheme, MediaKind, MouseKind, MultiStep, PressActivationMode, Profile,
 };
 use device::{DeviceCommand, DeviceDiagnostics, DeviceEvent, DeviceHandle};
 use icons::IconId;
@@ -51,6 +50,7 @@ enum Page {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DragPayload {
     CatalogItem(usize),
+    CustomShortcut(usize),
     KeySlot(usize),
 }
 
@@ -198,6 +198,8 @@ fn action_catalog() -> Vec<ActionCatalogItem> {
             Action::Hotkey { ctrl: false, alt: false, shift: false, win: true, key: "L".into() }
         }),
         ActionCatalogItem::new("System", "Sleep PC", IconId::Sleep, "", |_| Action::SleepPc),
+        ActionCatalogItem::new("System", "Shutdown PC", IconId::Power, "", |_| Action::ShutdownPc)
+            .with_hint("Shut down Windows immediately"),
         ActionCatalogItem::new("System", "Close Window", IconId::Close, "", |_| {
             Action::Hotkey { ctrl: false, alt: true, shift: false, win: false, key: "F4".into() }
         }),
@@ -464,6 +466,17 @@ struct RyunixApp {
     app_picker_search: String,
     app_picker_focus_search: bool,
     installed_apps: Vec<app_icon::InstalledApp>,
+    custom_sc_modal: bool,
+    custom_sc_name: String,
+    custom_sc_label: String,
+    custom_sc_icon: IconId,
+    custom_sc_kind: usize,
+    custom_sc_value: String,
+    custom_sc_filter: String,
+    custom_sc_ctrl: bool,
+    custom_sc_alt: bool,
+    custom_sc_shift: bool,
+    custom_sc_win: bool,
     toast: Option<(String, String, Instant)>,
 }
 
@@ -540,7 +553,324 @@ impl RyunixApp {
             app_picker_search: String::new(),
             app_picker_focus_search: false,
             installed_apps: Vec::new(),
+            custom_sc_modal: false,
+            custom_sc_name: String::new(),
+            custom_sc_label: String::new(),
+            custom_sc_icon: IconId::Bolt,
+            custom_sc_kind: 0,
+            custom_sc_value: String::new(),
+            custom_sc_filter: String::new(),
+            custom_sc_ctrl: false,
+            custom_sc_alt: false,
+            custom_sc_shift: false,
+            custom_sc_win: false,
             toast: None,
+        }
+    }
+
+    fn open_custom_shortcut_modal(&mut self) {
+        if self.installed_apps.is_empty() {
+            self.installed_apps = app_icon::list_installed_apps();
+        }
+        self.custom_sc_name.clear();
+        self.custom_sc_label.clear();
+        self.custom_sc_icon = IconId::Bolt;
+        self.custom_sc_kind = 0;
+        self.custom_sc_value.clear();
+        self.custom_sc_filter.clear();
+        self.custom_sc_ctrl = false;
+        self.custom_sc_alt = false;
+        self.custom_sc_shift = false;
+        self.custom_sc_win = false;
+        self.custom_sc_modal = true;
+    }
+
+    fn render_custom_shortcut_modal(&mut self, ctx: &egui::Context) {
+        if !self.custom_sc_modal {
+            return;
+        }
+        let mut close_modal = false;
+        let mut save_shortcut = false;
+        let mut browse_file = false;
+        let mut refresh_list = false;
+
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            close_modal = true;
+        }
+        let screen = ctx.screen_rect().size();
+        let modal_w = (screen.x - 64.0).clamp(380.0, 500.0);
+
+        egui::Window::new("Add Custom Shortcut")
+            .id(egui::Id::new("custom_shortcut_modal"))
+            .collapsible(false)
+            .resizable(false)
+            .default_width(modal_w)
+            .max_width(modal_w)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new("Saved directly to config.json — no rebuild needed.")
+                        .size(11.0)
+                        .color(TEXT_MUTED),
+                );
+                ui.add_space(8.0);
+
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Name").size(12.0).color(TEXT_SECONDARY));
+                    ui.add_sized(
+                        [ui.available_width(), 24.0],
+                        egui::TextEdit::singleline(&mut self.custom_sc_name)
+                            .hint_text("e.g. Shutdown PC, Discord, My Script"),
+                    );
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Label").size(12.0).color(TEXT_SECONDARY));
+                    ui.add_sized(
+                        [160.0, 24.0],
+                        egui::TextEdit::singleline(&mut self.custom_sc_label)
+                            .hint_text("Optional key text"),
+                    );
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("Icon").size(12.0).color(TEXT_SECONDARY));
+                    egui::ComboBox::from_id_salt("custom_sc_icon_pick")
+                        .selected_text(self.custom_sc_icon.label())
+                        .width(120.0)
+                        .show_ui(ui, |ui| {
+                            for ic in IconId::ALL {
+                                ui.selectable_value(&mut self.custom_sc_icon, ic, ic.label());
+                            }
+                        });
+                });
+                ui.add_space(6.0);
+
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Type").size(12.0).color(TEXT_SECONDARY));
+                    let kinds = [
+                        (0, "App / Shortcut"),
+                        (1, "Run Command"),
+                        (2, "Hotkey"),
+                        (3, "Open URL"),
+                    ];
+                    let current = kinds
+                        .iter()
+                        .find(|(id, _)| *id == self.custom_sc_kind)
+                        .map(|(_, s)| *s)
+                        .unwrap_or("App / Shortcut");
+                    egui::ComboBox::from_id_salt("custom_sc_kind_pick")
+                        .selected_text(current)
+                        .width(150.0)
+                        .show_ui(ui, |ui| {
+                            for (id, label) in kinds {
+                                if ui.selectable_value(&mut self.custom_sc_kind, id, label).changed() {
+                                    self.custom_sc_value.clear();
+                                    if id == 3 {
+                                        self.custom_sc_value = "https://".into();
+                                    }
+                                }
+                            }
+                        });
+                });
+                ui.add_space(6.0);
+
+                match self.custom_sc_kind {
+                    0 => {
+                        ui.horizontal(|ui| {
+                            ui.add_sized(
+                                [(ui.available_width() - 80.0).max(160.0), 24.0],
+                                egui::TextEdit::singleline(&mut self.custom_sc_value)
+                                    .hint_text("Path to .lnk, .url, .exe, .bat, or .cmd"),
+                            );
+                            if ui.button("Browse…").clicked() {
+                                browse_file = true;
+                            }
+                        });
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Pick from existing PC shortcuts:")
+                                    .size(11.0)
+                                    .color(TEXT_MUTED),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui
+                                    .small_button("Refresh")
+                                    .on_hover_text("Re-scan Desktop & Start Menu shortcuts")
+                                    .clicked()
+                                {
+                                    refresh_list = true;
+                                }
+                            });
+                        });
+                        ui_theme::search_box(
+                            ui,
+                            &mut self.custom_sc_filter,
+                            "Filter Desktop & Start Menu shortcuts",
+                        );
+                        ui.add_space(4.0);
+                        let q = self.custom_sc_filter.trim().to_ascii_lowercase();
+                        let matches: Vec<&app_icon::InstalledApp> = self
+                            .installed_apps
+                            .iter()
+                            .filter(|a| {
+                                q.is_empty()
+                                    || a.name.to_ascii_lowercase().contains(&q)
+                                    || a.path.to_ascii_lowercase().contains(&q)
+                            })
+                            .take(60)
+                            .collect();
+                        egui::ScrollArea::vertical()
+                            .id_salt("custom_sc_apps_scroll")
+                            .max_height(145.0)
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                for app in matches {
+                                    let (row_r, resp) = ui.allocate_exact_size(
+                                        Vec2::new(ui.available_width(), 24.0),
+                                        Sense::click(),
+                                    );
+                                    if resp.hovered() {
+                                        ui.painter().rect_filled(row_r, 4.0, BG_CONTROL);
+                                    }
+                                    ui.painter().text(
+                                        Pos2::new(row_r.min.x + 6.0, row_r.center().y),
+                                        egui::Align2::LEFT_CENTER,
+                                        &app.name,
+                                        FontId::proportional(11.5),
+                                        if resp.hovered() { TEXT_PRIMARY } else { TEXT_SECONDARY },
+                                    );
+                                    ui.painter().text(
+                                        Pos2::new(row_r.max.x - 6.0, row_r.center().y),
+                                        egui::Align2::RIGHT_CENTER,
+                                        app.source,
+                                        FontId::proportional(10.0),
+                                        TEXT_MUTED,
+                                    );
+                                    if resp.clicked() {
+                                        self.custom_sc_value = app.path.clone();
+                                        if self.custom_sc_name.trim().is_empty() {
+                                            self.custom_sc_name = app.name.clone();
+                                        }
+                                        if self.custom_sc_label.trim().is_empty() {
+                                            self.custom_sc_label =
+                                                app.name.to_uppercase().chars().take(10).collect();
+                                        }
+                                    }
+                                    resp.on_hover_text(&app.path);
+                                }
+                            });
+                    }
+                    1 => {
+                        ui.add_sized(
+                            [ui.available_width(), 24.0],
+                            egui::TextEdit::singleline(&mut self.custom_sc_value)
+                                .hint_text("e.g. shutdown /s /t 0"),
+                        );
+                        ui.label(
+                            RichText::new("Runs silently via cmd /C (e.g. shutdown, scripts, CLI tools).")
+                                .size(11.0)
+                                .color(TEXT_MUTED),
+                        );
+                    }
+                    2 => {
+                        ui.horizontal(|ui| {
+                            ui.checkbox(&mut self.custom_sc_ctrl, "Ctrl");
+                            ui.checkbox(&mut self.custom_sc_alt, "Alt");
+                            ui.checkbox(&mut self.custom_sc_shift, "Shift");
+                            ui.checkbox(&mut self.custom_sc_win, "Win");
+                        });
+                        ui.add_sized(
+                            [ui.available_width(), 24.0],
+                            egui::TextEdit::singleline(&mut self.custom_sc_value)
+                                .hint_text("Key name (e.g. C, F4, Space, Enter, S)"),
+                        );
+                    }
+                    _ => {
+                        ui.add_sized(
+                            [ui.available_width(), 24.0],
+                            egui::TextEdit::singleline(&mut self.custom_sc_value)
+                                .hint_text("https://example.com"),
+                        );
+                    }
+                }
+
+                ui.add_space(10.0);
+                let can_save =
+                    !self.custom_sc_name.trim().is_empty() && !self.custom_sc_value.trim().is_empty();
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add_enabled(can_save, egui::Button::new("Save Shortcut"))
+                        .clicked()
+                    {
+                        save_shortcut = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        close_modal = true;
+                    }
+                });
+            });
+
+        if refresh_list {
+            self.installed_apps = app_icon::list_installed_apps();
+        }
+        if browse_file {
+            if let Some(file) = rfd::FileDialog::new()
+                .set_title("Select App or Shortcut")
+                .add_filter(
+                    "Apps & Shortcuts",
+                    &["exe", "lnk", "url", "bat", "cmd", "msc", "appref-ms"],
+                )
+                .add_filter("All Files", &["*"])
+                .pick_file()
+            {
+                let p = file.to_string_lossy().to_string();
+                let lbl = app_icon::short_app_label(&p);
+                self.custom_sc_value = p;
+                if self.custom_sc_name.trim().is_empty() {
+                    self.custom_sc_name = lbl.clone();
+                }
+                if self.custom_sc_label.trim().is_empty() {
+                    self.custom_sc_label = lbl.to_uppercase();
+                }
+            }
+        }
+        if save_shortcut {
+            let name = self.custom_sc_name.trim().to_string();
+            let label = self.custom_sc_label.trim().to_string();
+            let val = self.custom_sc_value.trim().to_string();
+            let action = match self.custom_sc_kind {
+                0 => Action::OpenApp {
+                    path: val,
+                    args: String::new(),
+                },
+                1 => Action::RunCommand { command: val },
+                2 => Action::Hotkey {
+                    ctrl: self.custom_sc_ctrl,
+                    alt: self.custom_sc_alt,
+                    shift: self.custom_sc_shift,
+                    win: self.custom_sc_win,
+                    key: val,
+                },
+                _ => Action::OpenUrl { url: val },
+            };
+            self.cfg.custom_shortcuts.push(CustomShortcut {
+                name: name.clone(),
+                label,
+                icon: self.custom_sc_icon,
+                action,
+            });
+            self.config_dirty = true;
+            self.last_event_text = format!("Added custom shortcut '{name}'");
+            self.toast = Some((
+                "Shortcut saved".into(),
+                format!("'{name}' added to Actions → Custom"),
+                Instant::now(),
+            ));
+            close_modal = true;
+        }
+        if close_modal {
+            self.custom_sc_modal = false;
         }
     }
 
@@ -931,6 +1261,58 @@ impl RyunixApp {
         } else {
             format!("Assigned '{}' to Key {}", item.name, idx + 1)
         };
+    }
+
+    fn apply_custom_shortcut_to_key(&mut self, custom_idx: usize, idx: usize) {
+        if protocol::is_lcd_only(idx) {
+            self.last_event_text = "Column 6 is display-only — pick a key in columns 1–5".into();
+            return;
+        }
+        let Some(sc) = self.cfg.custom_shortcuts.get(custom_idx).cloned() else {
+            return;
+        };
+        let (bg, fg) = style_colors(sc.icon, self.cfg.icon_theme);
+        let style = if self.cfg.icon_theme == KeyTheme::NeonFrame {
+            KeyStyle::Framed
+        } else {
+            KeyStyle::Standard
+        };
+        let mut extracted_icon: Option<PathBuf> = None;
+        if let Action::OpenApp { ref path, .. } = sc.action {
+            if !path.trim().is_empty() {
+                extracted_icon = app_icon::extract_app_icon_png(path).ok();
+            }
+        }
+        let theme = self.cfg.icon_theme;
+        let k = &mut self.cfg.active_mut().active_keys_mut()[idx];
+        k.action = sc.action;
+        k.style = style;
+        k.theme = theme;
+        k.bg_color = bg;
+        k.fg_color = fg;
+        k.show_border = false;
+        if let Some(png) = extracted_icon {
+            k.style = KeyStyle::Standard;
+            k.theme = KeyTheme::MinimalDark;
+            k.bg_color = [0, 0, 0];
+            k.fg_color = [244, 246, 250];
+            k.icon_path = Some(png.to_string_lossy().to_string());
+            k.icon_id = None;
+            k.icon_fit = IconFit::Contain;
+            k.label = sc.label.clone();
+        } else {
+            k.icon_path = None;
+            k.icon_id = Some(sc.icon);
+            k.label = if sc.label.is_empty() && style == KeyStyle::Framed {
+                sc.name.to_uppercase()
+            } else {
+                sc.label.clone()
+            };
+        }
+        self.selected_key = idx;
+        self.config_dirty = true;
+        self.sync_single_key(idx);
+        self.last_event_text = format!("Assigned '{}' to Key {}", sc.name, idx + 1);
     }
 
     fn apply_theme_to_deck(&mut self, theme: KeyTheme) {
@@ -2548,12 +2930,25 @@ impl RyunixApp {
                     Stroke::new(1.0_f32, BORDER_HAIRLINE),
                 );
 
-                ui.label(
-                    RichText::new("Actions")
-                        .size(13.5)
-                        .strong()
-                        .color(TEXT_PRIMARY),
-                );
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Actions")
+                            .size(13.5)
+                            .strong()
+                            .color(TEXT_PRIMARY),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .small_button("+ Add")
+                            .on_hover_text(
+                                "Add a reusable custom shortcut (app, .lnk/.url, command, hotkey, or URL) without rebuilding",
+                            )
+                            .clicked()
+                        {
+                            self.open_custom_shortcut_modal();
+                        }
+                    });
+                });
                 ui.add_space(6.0);
                 ui_theme::search_box(ui, &mut self.action_search, "Search actions");
                 ui.add_space(8.0);
@@ -2591,7 +2986,108 @@ impl RyunixApp {
                     "Automation",
                 ];
 
+                let mut remove_custom_idx: Option<usize> = None;
                 egui::ScrollArea::vertical().show(ui, |ui| {
+                    let custom_matches: Vec<(usize, CustomShortcut)> = self
+                        .cfg
+                        .custom_shortcuts
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, sc)| {
+                            q.is_empty()
+                                || sc.name.to_ascii_lowercase().contains(&q)
+                                || sc.label.to_ascii_lowercase().contains(&q)
+                                || "custom".contains(&q)
+                                || sc.action.kind_name().to_ascii_lowercase().contains(&q)
+                        })
+                        .map(|(i, sc)| (i, sc.clone()))
+                        .collect();
+                    if !custom_matches.is_empty() {
+                        egui::CollapsingHeader::new(
+                            RichText::new("Custom")
+                                .size(12.0)
+                                .strong()
+                                .color(TEXT_SECONDARY),
+                        )
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            for (ci, sc) in custom_matches {
+                                let (bg, fg) = style_colors(sc.icon, self.cfg.icon_theme);
+                                let (row_r, resp) = ui.allocate_exact_size(
+                                    Vec2::new(ui.available_width(), 30.0),
+                                    Sense::drag(),
+                                );
+                                let is_dragging_this =
+                                    self.dragging == Some(DragPayload::CustomShortcut(ci));
+                                if resp.hovered() || is_dragging_this {
+                                    ui.painter().rect_filled(row_r, 6.0, BG_CONTROL);
+                                }
+                                let icon_box = Rect::from_center_size(
+                                    Pos2::new(row_r.min.x + 15.0, row_r.center().y),
+                                    Vec2::splat(22.0),
+                                );
+                                ui.painter().rect_filled(
+                                    icon_box,
+                                    5.0,
+                                    Color32::from_rgb(bg[0], bg[1], bg[2]),
+                                );
+                                ui.painter().rect_stroke(
+                                    icon_box,
+                                    5.0,
+                                    Stroke::new(1.0_f32, BORDER_HAIRLINE),
+                                    egui::StrokeKind::Inside,
+                                );
+                                let tex_id = self.ensure_icon_texture(ctx, sc.icon);
+                                ui.painter().image(
+                                    tex_id,
+                                    icon_box.shrink(3.5),
+                                    Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
+                                    Color32::from_rgb(fg[0], fg[1], fg[2]),
+                                );
+                                let name_clip = Rect::from_min_max(
+                                    Pos2::new(row_r.min.x + 34.0, row_r.min.y),
+                                    Pos2::new(row_r.max.x - 24.0, row_r.max.y),
+                                );
+                                ui.painter().with_clip_rect(name_clip).text(
+                                    Pos2::new(row_r.min.x + 34.0, row_r.center().y),
+                                    egui::Align2::LEFT_CENTER,
+                                    &sc.name,
+                                    FontId::proportional(12.0),
+                                    if resp.hovered() { TEXT_PRIMARY } else { TEXT_SECONDARY },
+                                );
+                                if resp.drag_started() {
+                                    self.dragging = Some(DragPayload::CustomShortcut(ci));
+                                }
+                                let del_r = Rect::from_center_size(
+                                    Pos2::new(row_r.max.x - 12.0, row_r.center().y),
+                                    Vec2::splat(16.0),
+                                );
+                                let del_resp = ui.interact(
+                                    del_r,
+                                    egui::Id::new(("del_custom_sc", ci)),
+                                    Sense::click(),
+                                );
+                                if resp.hovered() || del_resp.hovered() {
+                                    ui.painter().text(
+                                        del_r.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        "×",
+                                        FontId::proportional(13.0),
+                                        if del_resp.hovered() { ERROR } else { TEXT_MUTED },
+                                    );
+                                }
+                                if del_resp.clicked() {
+                                    remove_custom_idx = Some(ci);
+                                }
+                                del_resp.on_hover_text("Delete custom shortcut");
+                                resp.on_hover_text(format!(
+                                    "{} — {} (drag onto any key)",
+                                    sc.name,
+                                    sc.action.kind_name()
+                                ));
+                            }
+                        });
+                    }
                     for cat in categories {
                         let matches: Vec<(usize, &ActionCatalogItem)> = if cat == "Favorite" {
                             FAVORITE_ACTION_NAMES
@@ -2757,6 +3253,13 @@ impl RyunixApp {
                         });
                     }
                 });
+                if let Some(ci) = remove_custom_idx {
+                    if ci < self.cfg.custom_shortcuts.len() {
+                        let removed = self.cfg.custom_shortcuts.remove(ci);
+                        self.config_dirty = true;
+                        self.last_event_text = format!("Removed custom shortcut '{}'", removed.name);
+                    }
+                }
             });
     }
 
@@ -4159,6 +4662,7 @@ fn render_action_inspector(
                     ("System Monitor", Action::SystemMonitor { metric: SysMetric::Cpu }),
                     ("Open App", Action::OpenApp { path: String::new(), args: String::new() }),
                     ("Sleep PC", Action::SleepPc),
+                    ("Shutdown PC", Action::ShutdownPc),
                     ("Hotkey", Action::Hotkey { ctrl: true, alt: false, shift: false, win: false, key: "C".into() }),
                     ("Media Key", Action::MediaKey { kind: MediaKind::PlayPause }),
                     ("Audio Output", Action::SwitchAudioOutput),
@@ -4239,6 +4743,13 @@ fn render_action_inspector(
         Action::SleepPc => {
             ui.label(
                 RichText::new("Puts this Windows PC to sleep (suspend).")
+                    .size(11.0)
+                    .color(TEXT_MUTED),
+            );
+        }
+        Action::ShutdownPc => {
+            ui.label(
+                RichText::new("Shuts down this Windows PC immediately. Tip: use Double/Triple Press above to prevent accidental taps.")
                     .size(11.0)
                     .color(TEXT_MUTED),
             );
@@ -4480,6 +4991,7 @@ fn render_simple_action_editor(
                 ("Open URL", Action::OpenUrl { url: "https://".into() }),
                 ("Run Command", Action::RunCommand { command: String::new() }),
                 ("Sleep PC", Action::SleepPc),
+                ("Shutdown PC", Action::ShutdownPc),
                 ("Switch Profile", Action::SwitchProfile { profile: profile_names.first().cloned().unwrap_or_default() }),
                 ("Device Control", Action::DeviceControl { kind: DeviceControlKind::NextProfile }),
             ];
@@ -4568,7 +5080,7 @@ impl RyunixApp {
                     && outside_grid
                     && !is_key_empty(&self.cfg.active().active_keys()[src_idx])
             }
-            DragPayload::CatalogItem(_) => false,
+            DragPayload::CatalogItem(_) | DragPayload::CustomShortcut(_) => false,
         };
 
         // Draw floating ghost preview under cursor while dragging.
@@ -4632,6 +5144,24 @@ impl RyunixApp {
                         );
                     }
                 }
+                DragPayload::CustomShortcut(ci) => {
+                    if let Some(sc) = self.cfg.custom_shortcuts.get(ci).cloned() {
+                        let tex_id = self.ensure_icon_texture(ctx, sc.icon);
+                        painter.image(
+                            tex_id,
+                            ghost.shrink(16.0).translate(Vec2::new(0.0, -5.0)),
+                            Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
+                            Color32::from_rgb(240, 244, 248),
+                        );
+                        painter.text(
+                            Pos2::new(ghost.center().x, ghost.max.y - 10.0),
+                            egui::Align2::CENTER_CENTER,
+                            &sc.name,
+                            FontId::proportional(9.5),
+                            TEXT_PRIMARY,
+                        );
+                    }
+                }
             }
         }
 
@@ -4645,6 +5175,9 @@ impl RyunixApp {
                         if let Some(item) = items.get(ii) {
                             self.apply_catalog_item_to_key(item, target_idx);
                         }
+                    }
+                    DragPayload::CustomShortcut(ci) => {
+                        self.apply_custom_shortcut_to_key(ci, target_idx);
                     }
                     DragPayload::KeySlot(src_idx) => {
                         if src_idx != target_idx {
@@ -4700,6 +5233,7 @@ impl eframe::App for RyunixApp {
         self.render_top_header(ctx);
         self.render_status_bar(ctx);
         self.render_app_picker_modal(ctx);
+        self.render_custom_shortcut_modal(ctx);
         self.render_toast(ctx);
 
         if self.page == Page::Deck {

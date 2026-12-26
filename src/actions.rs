@@ -56,6 +56,10 @@ pub fn execute_action(action: &Action) -> Result<ActionOutcome, String> {
             sleep_pc()?;
             Ok(ActionOutcome::Executed("Put PC to sleep".into()))
         }
+        Action::ShutdownPc => {
+            shutdown_pc()?;
+            Ok(ActionOutcome::Executed("Shutting down PC".into()))
+        }
         Action::MediaKey { kind } => {
             send_media_key(*kind)?;
             Ok(ActionOutcome::Executed(format!("Media: {}", kind.label())))
@@ -1571,6 +1575,24 @@ fn sleep_pc() -> Result<(), String> {
 #[cfg(not(target_os = "windows"))]
 fn sleep_pc() -> Result<(), String> {
     Err("Sleep PC is only implemented on Windows".into())
+}
+
+#[cfg(target_os = "windows")]
+fn shutdown_pc() -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    Command::new("shutdown.exe")
+        .args(["/s", "/t", "0"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Shutdown PC failed: {e}"))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn shutdown_pc() -> Result<(), String> {
+    Err("Shutdown PC is only implemented on Windows".into())
 }
 
 fn is_safe_url(url: &str) -> bool {
