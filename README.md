@@ -9,6 +9,9 @@ Native Rust Windows controller for the **Sades Ryunix XD100** (Mirabox HSV293S, 
   <a href="https://github.com/Rodiala/ryunix-deck/releases">
     <img src="https://img.shields.io/github/downloads/Rodiala/ryunix-deck/total?style=for-the-badge&label=DOWNLOADS&labelColor=0d1117&color=58b847" alt="Total Downloads" />
   </a>
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/LICENSE-GPL--3.0-34d399?style=for-the-badge&labelColor=0d1117" alt="GPL-3.0 License" />
+  </a>
 </p>
 
 ![Ryunix Deck vs. Stream Dock](docs/comparison-vs-vendor.png)
@@ -53,3 +56,9 @@ cargo build --release
 ## Docs
 
 [CHANGELOG](CHANGELOG.md) · [PRODUCT](PRODUCT.md) · [DESIGN](DESIGN.md) · [PROTOCOL](PROTOCOL.md)
+
+## License
+
+Copyright (C) 2026 Rodiala. Licensed under the [GNU GPL v3.0](LICENSE).
+
+Third-party Rust crates remain under their respective licenses (including default fonts bundled by `epaint_default_fonts` under OFL-1.1 and Ubuntu Font License 1.0).

@@ -2,6 +2,7 @@
 name = "ryunix-deck"
 version = "0.1.6"
 edition = "2021"
+license = "GPL-3.0-only"
 description = "Lightweight native Rust controller for Sades Ryunix XD100 (Mirabox HSV293S, 0x5548:0x6670)"
 
 [dependencies]
